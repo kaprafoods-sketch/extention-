@@ -1,0 +1,20 @@
+{
+  "name": "uhire-capture",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Uhire Capture: save candidates from any profile page into Uhire",
+  "scripts": {
+    "dev": "vite build --watch --mode development",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "VITE_API_BASE=http://127.0.0.1:8765 vite build --outDir dist-e2e && node e2e/run.cjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}
