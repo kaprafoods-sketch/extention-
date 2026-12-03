@@ -119,9 +119,6 @@ export function validateForm(values: FormValues, now: Date = new Date()): { capt
   need("email", "Email is required");
   need("skills", "At least 2 skills are required");
 
-  if (has("altEmail") && has("email") && String(captured.altEmail).toLowerCase() === String(captured.email).toLowerCase()) {
-    fail("altEmail", "Must differ from the main email");
-  }
   if (has("altMobile") && has("primaryMobile")
     && mobileDigits(String(captured.altMobile)) === mobileDigits(String(captured.primaryMobile))) {
     fail("altMobile", "Must differ from the main mobile");

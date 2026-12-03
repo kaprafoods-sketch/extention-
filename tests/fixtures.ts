@@ -3,7 +3,7 @@ import { emptyValues, type FormValues } from "../src/shared/fields";
 /** The `data.parsed` example from the API document, section 4. */
 export const PARSED_EXAMPLE = {
   firstName: "Rahul", middleName: null, lastName: "Sharma", primaryMobile: "9876543210", altMobile: null,
-  altEmail: null, dob: "1996-04-12", skills: ["SQL", "Power BI", "Python", "Excel"],
+  dob: "1996-04-12", skills: ["SQL", "Power BI", "Python", "Excel"],
   industryExperience: "BFSI, IT Services", domainExperience: ["Credit Risk"], totalExperienceYears: 5.2,
   relevantExperienceYears: 4, seniorityLevel: "Mid", currentCompany: "Infosys",
   currentDesignation: "Senior Data Analyst", employmentType: "Permanent",

@@ -4,7 +4,7 @@ import { BODY_MAX_BYTES, EMAIL_CHECK_DEBOUNCE_MS, PORTAL_BASE } from "../shared/
 import { fieldsForMessage, mapErrorList } from "../shared/errors";
 import { PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
 import { mergeIntoEmpty, normalizeParsedCv, type Dropped, type ParsedCv } from "../shared/normalize";
-import { findConflicts, resolveConflict, type Conflict } from "../shared/conflicts";
+import { applyCvPrimary, restoreReplaced, type Conflict } from "../shared/conflicts";
 import { CV_FETCH_ARGS, cvErrorMessage, findAttachedCv, readCvFetchResult } from "../shared/cvfetch";
 import { profileToMarkdown } from "../shared/export/markdown";
 import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
@@ -58,7 +58,7 @@ export class CaptureView {
   private footNote = h("div", { class: "foot-note" });
   private mdBtn = h("button", { type: "button", class: "btn link", onclick: () => this.downloadMarkdown() }, "Download as Markdown");
   private body = h("div", { class: "capture" });
-  private fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", hidden: true, onchange: () => {
+  private fileInput = h("input", { type: "file", accept: "application/pdf,.pdf,.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document", hidden: true, onchange: () => {
     const f = this.fileInput.files?.[0];
     this.fileInput.value = "";
     if (f) void this.attach(f);
@@ -385,6 +385,8 @@ export class CaptureView {
       this.scheduleEmailCheck(0);
     }
     this.scheduleDraft();
+    // On its own read, also fetch the CV Resdex shows (one request), so the CV can lead.
+    if (auto && !this.pdf) await this.fetchCvNow(true);
   }
 
   /**
@@ -396,16 +398,19 @@ export class CaptureView {
     const origin = readableOrigin(this.profileUrl);
     if (!origin || this.busy) return;
     chrome.permissions.request({ origins: [origin] }).then(
-      (granted) => granted ? void this.fetchCvNow() : this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true }),
+      (granted) => granted ? void this.fetchCvNow(false) : this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true }),
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
 
-  private async fetchCvNow(): Promise<void> {
+  /** `auto`: after the panel's own page read. A page without a CV link then stays quiet. */
+  private async fetchCvNow(auto: boolean): Promise<void> {
     const forUrl = this.profileUrl;
     const tabId = this.tabId;
     if (tabId === undefined || urlKey(this.tabUrl) !== urlKey(forUrl)) {
-      return this.renderPageBox({ text: "Go back to the page this form is for, then try again.", bad: true });
+      if (!auto) this.renderPageBox({ text: "Go back to the page this form is for, then try again.", bad: true });
+      return;
     }
+    const before = this.pageBox.querySelector("[role=status]")?.textContent ?? "";
     this.renderPageBox(undefined, "cv");
     let result;
     try {
@@ -417,12 +422,16 @@ export class CaptureView {
       result = readCvFetchResult(null);
     }
     if (this.disposed || urlKey(this.profileUrl) !== urlKey(forUrl)) return;
-    if ("error" in result) return this.renderPageBox({ text: cvErrorMessage(result.error), bad: true });
+    if ("error" in result) {
+      return this.renderPageBox(auto
+        ? (before ? { text: before } : undefined)
+        : { text: cvErrorMessage(result.error), bad: true });
+    }
     const bin = atob(result.base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    this.renderPageBox({ text: "Got the attached CV from Resdex. Reading it now." });
     await this.attach(new File([bytes], result.filename, { type: "application/pdf" }));
-    this.renderPageBox(this.pdf ? { text: "Attached the CV from Resdex. Click Fill form from CV to read it." } : undefined);
   }
 
   private downloadMarkdown(): void {
@@ -458,7 +467,10 @@ export class CaptureView {
     this.parsed = null;
     clear(this.cvNotes);
     this.renderCv();
+    this.renderPageBox();
     this.scheduleDraft();
+    // The CV is the primary source, so it is read as soon as it is attached.
+    await this.parse();
   }
 
   private removePdf(): void {
@@ -481,50 +493,50 @@ export class CaptureView {
     }
     this.parsed = res.data.parsed ?? {};
     const { values: incoming, dropped, emailSuggestion } = normalizeParsedCv(this.parsed);
-    const values = this.form.getValues();
-    const { fill: toFill, conflicts } = findConflicts(values, incoming, this.sources);
-    const filled = mergeIntoEmpty(values, toFill);
-    for (const key of filled) this.sources[key] = "cv";
-    this.form.setValues(values);
+    const applied = applyCvPrimary(this.form.getValues(), incoming, this.sources);
+    this.sources = applied.sources;
+    this.form.setValues(applied.values);
     this.form.setSources(this.sources);
-    this.form.clearErrors(filled);
+    const changed = [...applied.filled, ...applied.replaced.map((c) => c.key)];
+    this.form.clearErrors(changed);
     this.topError.hidden = true;
-    const shown = filled.filter((k) => k !== "resumeText").length;
-    this.renderCv({ text: shown
-      ? `Filled ${shown} field${shown === 1 ? "" : "s"} from the CV. Check them before saving.`
-      : "Nothing new to fill from this CV." });
+    const shown = applied.filled.filter((k) => k !== "resumeText").length;
+    const parts = [
+      shown ? `Filled ${shown} field${shown === 1 ? "" : "s"} from the CV.` : "",
+      applied.replaced.length ? `The CV replaced ${applied.replaced.length} value${applied.replaced.length === 1 ? "" : "s"} read from the page.` : "",
+    ].filter(Boolean);
+    this.renderCv({ text: parts.length ? `${parts.join(" ")} Check them before saving.` : "Nothing new to fill from this CV." });
     this.renderCvNotes(dropped, emailSuggestion);
-    this.renderConflicts(conflicts);
+    this.renderReplaced(applied.replaced);
     this.scheduleDraft();
   }
 
-  /** Where the CV disagrees with a value the page filled: the recruiter picks, nothing is replaced silently. */
-  private renderConflicts(conflicts: Conflict[]): void {
-    if (!conflicts.length) return;
+  /** Page values the CV replaced (the CV is the primary source). The recruiter can put each one back. */
+  private renderReplaced(replaced: Conflict[]): void {
+    if (!replaced.length) return;
     const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v));
     const list = h("ul", { class: "conflicts" });
-    for (const c of conflicts) {
+    for (const c of replaced) {
       const row = h("li", {});
-      const choose = (choice: "keep" | "use") => {
-        const res = resolveConflict(this.form.getValues(), this.sources, c, choice);
+      const usePage = () => {
+        const res = restoreReplaced(this.form.getValues(), this.sources, c);
         if (!res.applied) return fill(row, h("span", { class: "muted" }, `${c.label}: changed since, left as it is.`));
-        if (choice === "use") {
-          this.form.setValue(c.key, res.values[c.key]!);
-          this.sources = res.sources;
-          this.form.setSources(this.sources);
-          this.scheduleDraft();
-        }
-        row.remove();
-        if (!list.children.length) box.remove();
+        this.form.setValue(c.key, res.values[c.key]!);
+        this.sources = res.sources;
+        this.form.setSources(this.sources);
+        this.scheduleDraft();
+        fill(row, h("span", { class: "muted" }, `${c.label}: page value put back.`));
       };
-      fill(row, h("strong", {}, `${c.label}: `), `form has "${show(c.current)}", CV says "${show(c.incoming)}" `,
-        h("button", { type: "button", class: "btn link", onclick: () => choose("keep") }, "Keep"),
-        h("button", { type: "button", class: "btn link", onclick: () => choose("use") }, "Use CV"));
+      fill(row, h("strong", {}, `${c.label}: `), `now "${show(c.incoming)}" from the CV, the page said "${show(c.current)}" `,
+        h("button", { type: "button", class: "btn link", onclick: usePage }, "Use page value"));
       list.append(row);
     }
-    const box = h("div", { class: "notice warn conflict-box" },
-      h("div", {}, `The CV disagrees on ${conflicts.length} field${conflicts.length === 1 ? "" : "s"}. Pick which to keep.`), list);
-    this.cvNotes.append(box);
+    // A different name or date of birth usually means the CV is someone else's.
+    const identity = replaced.filter((c) => ["firstName", "lastName", "dob"].includes(c.key)).map((c) => c.label.toLowerCase());
+    if (identity.length) this.cvNotes.append(h("div", { class: "notice bad", role: "alert" },
+      `The CV and the page give a different ${identity.join(" and ")}. Check this is the right candidate's CV before saving.`));
+    this.cvNotes.append(h("details", { class: "notice warn conflict-box", open: true },
+      h("summary", {}, `The CV and the page disagree on ${replaced.length} field${replaced.length === 1 ? "" : "s"}. The CV was used.`), list));
   }
 
   private renderCvNotes(dropped: Dropped[], emailSuggestion: string | null): void {

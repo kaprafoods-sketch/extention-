@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyValues, type FormValues } from "../src/shared/fields";
-import { findConflicts, resolveConflict, sameValue, type Conflict } from "../src/shared/conflicts";
+import { applyCvPrimary, findConflicts, resolveConflict, restoreReplaced, sameValue, type Conflict } from "../src/shared/conflicts";
 import { mergeIntoEmpty } from "../src/shared/normalize";
 import type { FieldSource } from "../src/shared/storage";
 
@@ -192,5 +192,58 @@ describe("resolveConflict", () => {
     const r = resolveConflict({ ...values, currentCompany: "globex " }, sources, company, "use");
     expect(r.applied).toBe(true);
     expect(r.values.currentCompany).toBe("Initech");
+  });
+});
+
+describe("applyCvPrimary: the CV is the primary source", () => {
+  const page = { firstName: "Meera", currentCompany: "Fabrikam", expectedCTC: "9", email: "meera@example.com", skills: ["sql"], resumeText: "page summary" };
+  const src: Record<string, FieldSource> = { firstName: "page", currentCompany: "page", expectedCTC: "typed", email: "page", skills: "page", resumeText: "page" };
+  const cv = { firstName: "Meera", lastName: "Iyer", currentCompany: "Contoso", expectedCTC: "12", email: "other@example.com", skills: ["SQL"], resumeText: "full cv text" };
+
+  it("fills empty fields, replaces page values that differ, and lists them", () => {
+    const r = applyCvPrimary(page, cv, src);
+    expect(r.values.lastName).toBe("Iyer");
+    expect(r.values.currentCompany).toBe("Contoso");
+    expect(r.sources.currentCompany).toBe("cv");
+    expect(r.filled).toEqual(["lastName"]);
+    expect(r.replaced.map((c) => [c.key, c.current, c.incoming])).toEqual([["currentCompany", "Fabrikam", "Contoso"]]);
+  });
+
+  it("never touches typed values or email, and does not list same-meaning values", () => {
+    const r = applyCvPrimary(page, cv, src);
+    expect(r.values.expectedCTC).toBe("9");
+    expect(r.sources.expectedCTC).toBe("typed");
+    expect(r.values.email).toBe("meera@example.com");
+    expect(r.values.skills).toEqual(["sql"]);
+    expect(r.replaced.some((c) => c.key === "skills" || c.key === "firstName")).toBe(false);
+  });
+
+  it("takes the CV's resume text over the page's, but not over typed text", () => {
+    expect(applyCvPrimary(page, cv, src).values.resumeText).toBe("full cv text");
+    expect(applyCvPrimary(page, cv, { ...src, resumeText: "typed" }).values.resumeText).toBe("page summary");
+  });
+
+  it("does not list a value an earlier CV read filled", () => {
+    const r = applyCvPrimary({ currentCompany: "Old CV Co" }, { currentCompany: "Contoso" }, { currentCompany: "cv" });
+    expect(r.values.currentCompany).toBe("Contoso");
+    expect(r.replaced).toEqual([]);
+  });
+
+  it("does not change its inputs", () => {
+    const before = JSON.stringify([page, src]);
+    applyCvPrimary(page, cv, src);
+    expect(JSON.stringify([page, src])).toBe(before);
+  });
+
+  it("restoreReplaced puts the page value back, unless the field changed since", () => {
+    const r = applyCvPrimary(page, cv, src);
+    const c = r.replaced[0]!;
+    const back = restoreReplaced(r.values, r.sources, c);
+    expect(back.applied).toBe(true);
+    expect(back.values.currentCompany).toBe("Fabrikam");
+    expect(back.sources.currentCompany).toBe("page");
+    const edited = restoreReplaced({ ...r.values, currentCompany: "Typed Co" }, { ...r.sources, currentCompany: "typed" }, c);
+    expect(edited.applied).toBe(false);
+    expect(edited.values.currentCompany).toBe("Typed Co");
   });
 });

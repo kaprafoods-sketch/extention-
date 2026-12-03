@@ -1,6 +1,9 @@
 /**
  * What to do when a second source (the CV) disagrees with values already in the form.
  *
+ * `applyCvPrimary` is what the panel uses: the CV is the primary source and wins over page values
+ * (never over typed ones). `findConflicts` / `resolveConflict` remain for a pick-each-field flow.
+ *
  * Empty fields are filled, as `mergeIntoEmpty` does. A filled field whose value differs becomes a
  * conflict the recruiter decides on ("keep" or "use the CV"); nothing filled is overwritten here.
  *
@@ -122,4 +125,62 @@ export function resolveConflict(
   nextValues[conflict.key] = Array.isArray(conflict.incoming) ? [...conflict.incoming] : conflict.incoming;
   nextSources[conflict.key] = "cv";
   return { values: nextValues, sources: nextSources, applied: true };
+}
+
+/**
+ * The CV is the primary source. Applies a parsed CV to the form:
+ *  - empty fields are filled;
+ *  - a field the page (or an earlier CV read) filled with something different takes the CV value,
+ *    and is listed in `replaced` so the recruiter can put the page value back;
+ *  - typed values are never touched, and email is never filled (it stays a suggestion);
+ *  - resumeText takes the CV text unless typed, without being listed (it is hidden).
+ * Pure: returns new objects.
+ */
+export function applyCvPrimary(
+  current: FormValues,
+  incoming: FormValues,
+  sources: Record<string, FieldSource>,
+): { values: FormValues; sources: Record<string, FieldSource>; filled: string[]; replaced: Conflict[] } {
+  const { fill, conflicts } = findConflicts(current, incoming, sources);
+  const values = { ...current };
+  const next = { ...sources };
+  const filled: string[] = [];
+  for (const [key, v] of Object.entries(fill)) {
+    values[key] = Array.isArray(v) ? [...v] : v;
+    next[key] = "cv";
+    filled.push(key);
+  }
+  for (const c of conflicts) {
+    values[c.key] = Array.isArray(c.incoming) ? [...c.incoming] : c.incoming;
+    next[c.key] = "cv";
+  }
+  const cvText = incoming.resumeText;
+  if (!isEmpty(cvText) && !isEmpty(current.resumeText) && sources.resumeText !== "typed" && current.resumeText !== cvText) {
+    values.resumeText = cvText!;
+    next.resumeText = "cv";
+  }
+  // A field the CV already filled in an earlier read is not worth listing: the CV replaced itself.
+  const replaced = conflicts.filter((c) => c.currentSource !== "cv");
+  return { values, sources: next, filled, replaced };
+}
+
+/**
+ * Puts back the value the CV replaced (the recruiter chose the page's value). Stale when the
+ * field changed since: then nothing changes and `applied` is false.
+ */
+export function restoreReplaced(
+  values: FormValues,
+  sources: Record<string, FieldSource>,
+  c: Conflict,
+): { values: FormValues; sources: Record<string, FieldSource>; applied: boolean } {
+  const now = values[c.key];
+  if (isEmpty(now) || sources[c.key] !== "cv" || !sameValue(c.key, now!, c.incoming)) {
+    return { values: { ...values }, sources: { ...sources }, applied: false };
+  }
+  const restoredSource: FieldSource = c.currentSource ?? "page";
+  return {
+    values: { ...values, [c.key]: Array.isArray(c.current) ? [...c.current] : c.current },
+    sources: { ...sources, [c.key]: restoredSource },
+    applied: true,
+  };
 }

@@ -114,7 +114,7 @@ describe("readProfileFrames", () => {
     expect(r.frameId).toBe(7);
     expect(r.reader).toBe("text");
     expect(r.values).toMatchObject({
-      firstName: "Kabir", lastName: "Mehta", email: "kabir.m@example.com", altEmail: "kabir.cv@example.org",
+      firstName: "Kabir", lastName: "Mehta", email: "kabir.m@example.com",
       currentCompany: "Northwind Analytics", currentDesignation: "Risk Analyst", noticePeriodDays: "30",
       pgDegree: "MBA / PGDM", dob: "1995-02-02", naukriProfileId: "Kabir0001", skills: ["SQL", "Python", "SAS"],
     });

@@ -134,3 +134,15 @@ describe("api client", () => {
     expect(await api.me("t")).toMatchObject({ ok: false, status: 0, unpaired: false });
   });
 });
+
+describe("Word CVs", () => {
+  it("are recognised by name or type and get a clear message instead of 'not a PDF'", async () => {
+    const { isWordFile, readPdf, WORD_CV_MESSAGE } = await import("../src/shared/pdf");
+    expect(isWordFile("Ananya_CV.docx", "")).toBe(true);
+    expect(isWordFile("cv.DOC", "")).toBe(true);
+    expect(isWordFile("cv", "application/msword")).toBe(true);
+    expect(isWordFile("cv.pdf", "application/pdf")).toBe(false);
+    const file = new File([new Uint8Array(2000)], "Ananya_CV.docx");
+    expect(await readPdf(file)).toEqual({ error: WORD_CV_MESSAGE });
+  });
+});

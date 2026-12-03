@@ -109,14 +109,18 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await shot("02-empty-errors");
 
   // 3. Wrong file, then CV parse
-  const notPdf = path.join(os.tmpdir(), "cv.docx"); fs.writeFileSync(notPdf, Buffer.alloc(2000, "PK"));
+  const notPdf = path.join(os.tmpdir(), "cv.txt"); fs.writeFileSync(notPdf, Buffer.alloc(2000, "x"));
   await page.setInputFiles('input[type="file"]', notPdf);
   await page.waitForSelector(".cv .error");
   check("non PDF rejected before upload", (await page.textContent(".cv .error")).includes("not a PDF") && !state.calls.includes("POST /api/v1/ext/parse-cv"));
   const pdf = path.join(os.tmpdir(), "Rahul_Sharma.pdf"); fs.writeFileSync(pdf, Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(40000, "a")]));
+  const word = path.join(os.tmpdir(), "Rahul_Sharma.docx"); fs.writeFileSync(word, Buffer.alloc(3000, "w"));
+  await page.setInputFiles('input[type="file"]', word);
+  await page.waitForSelector(".cv .error");
+  check("Word CV gets a clear PDF-only message, nothing sent", (await page.textContent(".cv .error")).includes("Save As > PDF") && !state.calls.includes("POST /api/v1/ext/parse-cv"));
   await page.setInputFiles('input[type="file"]', pdf);
-  await page.click(".cv-actions .btn.primary");
   await page.waitForSelector(".cv > .ok");
+  check("CV is scanned as soon as it is attached, no click", state.calls.includes("POST /api/v1/ext/parse-cv"));
   check("parse fills the form", (await input("lastName").inputValue()) === "Sharma" && (await input("ugDegree").inputValue()) === "B.Tech / B.E.", await page.textContent(".cv > .ok"));
   check("years become months", (await field("totalExperienceMonths").locator("input").nth(0).inputValue()) === "5" && (await field("totalExperienceMonths").locator("input").nth(1).inputValue()) === "2");
   check("total CTC worked out and locked", (await input("currentCTC").inputValue()) === "12.5" && (await input("currentCTC").isDisabled()));
@@ -145,6 +149,8 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".form");
   check("draft restored after reload", (await input("lastName").inputValue()) === "Sharma" && (await page.textContent(".cv")).includes("Attach the CV again"));
   await page.setInputFiles('input[type="file"]', pdf);
+  await page.waitForSelector(".cv > .ok");
+  check("re-scanning the same CV leaves typed values alone", (await input("email").inputValue()) === "rahul.sharma@gmail.com");
 
   // 6. Server side errors
   await input("reasonForChange").fill("trigger400");
@@ -189,7 +195,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("fieldSources, platform, URL and CV sent", sent.fieldSources.lastName === "cv" && sent.fieldSources.gender === "typed" && sent.fieldSources.email === "typed"
     && sent.platform === "other" && sent.profileUrl === panelUrl && sent.resumeFilename === "Rahul_Sharma.pdf"
     && Buffer.from(sent.resumePdfBase64, "base64").length === 40009, JSON.stringify(sent.fieldSources).slice(0, 80));
-  check("resumeParsedData sent only because CV was parsed in this session", sent.resumeParsedData === undefined);
+  check("resumeParsedData sent because the CV was scanned in this session", !!sent.resumeParsedData);
   const [portal] = await Promise.all([ctx.waitForEvent("page"), page.click(".saved .btn.primary")]);
   check("Open in Uhire goes to the portal path", portal.url().startsWith("https://portal.uhire.in/") && decodeURIComponent(portal.url()).includes("/candidate/view/333"), portal.url());
   await portal.close();
@@ -236,7 +242,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && (await field("totalExperienceMonths").locator("input").nth(1).inputValue()) === "6");
   check("candidate's email, not the recruiter's from the page header", (await val("email")) === "ananya.k@example.com");
   const formText = JSON.stringify(await page.evaluate(() => [...document.querySelectorAll(".field input, .field textarea")].map((e) => e.value)));
-  check("nothing from other candidates in the sidebar (no alt email, no Rahul)", (await val("altEmail")) === "" && !/fakename|Globex|Kubernetes/i.test(formText), formText.slice(0, 120));
+  check("nothing from other candidates in the sidebar (no alt email, no Rahul)", (await page.locator('.field[data-key="altEmail"]').count()) === 0 && !/fakename|Globex|Kubernetes/i.test(formText), formText.slice(0, 120));
   check("each call note shown once", (await page.locator(".page-notes > .notice").allTextContents()).every((t, i, all) => all.indexOf(t) === i));
   const skillsText = await val("skills");
   check("key skills only: not 'May also know', not other candidates", skillsText.includes("sql") && skillsText.includes("advanced excel")
@@ -280,6 +286,17 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("between jobs: past employer and ₹ 0 left empty and explained", (await val("currentCompany")) === "" && (await val("currentCTC")) === ""
     && /past job/.test(notes2) && /₹ 0/.test(notes2) && (await val("firstName")) === "Meera" && (await val("ugDegree")) === "BA", notes2.slice(0, 120));
   check("typed values are never overwritten by a page read", (await val("expectedCTC")) === "9" && (await field("expectedCTC").textContent()).includes("from page") === false);
+  // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
+  await page.setInputFiles('input[type="file"]', pdf);
+  await page.waitForSelector(".cv > .ok");
+  const replacedText = await page.textContent(".conflict-box");
+  check("CV replaces page values and lists them", (await val("firstName")) === "Rahul" && (await field("firstName").textContent()).includes("from CV")
+    && /First name/.test(replacedText) && /Meera/.test(replacedText), replacedText.slice(0, 120));
+  check("CV never replaces a typed value", (await val("expectedCTC")) === "9");
+  check("a CV with a different name or DOB is flagged as possibly the wrong person", (await page.textContent(".cv-notes .notice.bad")).includes("right candidate's CV"));
+  await page.locator(".conflict-box li", { hasText: "First name" }).locator(".btn.link").click();
+  check("page value can be put back", (await val("firstName")) === "Meera" && (await field("firstName").textContent()).includes("from page"));
+  await shot("09-cv-primary");
 
   await rdx.goto("https://resdex.naukri.com/v3/search?f=none");
   await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });

@@ -252,7 +252,7 @@ describe("interpretResdexText applies Uhire's rules", () => {
   it("reads a currently employed candidate", () => {
     const { values, dropped, notes } = read(EMPLOYED);
     expect(values).toMatchObject({
-      firstName: "Ananya", lastName: "Kulkarni", email: "ananya.k@example.com", altEmail: "ananya.alt@example.org",
+      firstName: "Ananya", lastName: "Kulkarni", email: "ananya.k@example.com",
       totalExperienceMonths: "54", currentCTC: "3", expectedCTC: "6", noticePeriodDays: "15", currentLocation: "Noida",
       currentDesignation: "Senior Data Analyst", currentCompany: "Northwind Analytics",
       preferredLocations: ["Noida", "Pune", "Gurugram"], skills: ["sql", "python", "power bi", "tableau"],
@@ -261,6 +261,8 @@ describe("interpretResdexText applies Uhire's rules", () => {
     // The phone is not revealed on the page; the CV's number never becomes the main mobile.
     expect(values).not.toHaveProperty("primaryMobile");
     expect(values).not.toHaveProperty("altMobile");
+    // Alt email is no longer a form field: the CV's other address is never kept.
+    expect(values).not.toHaveProperty("altEmail");
     expect(notes).toEqual(expect.arrayContaining([NOTE.phoneHidden, NOTE.ctcTotal, NOTE.hiddenLocations(2), NOTE.hiddenSkills(3)]));
     expect(dropped.map((d) => d.key).sort()).toEqual(["certifications", "education"]);
   });

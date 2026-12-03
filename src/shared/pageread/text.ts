@@ -614,7 +614,6 @@ export function interpretResdexText(p: TextProfile): PageReadResult {
   if (p.phone) raw.primaryMobile = p.phone;
   else notes.push(p.phoneHidden ? NOTE.phoneHidden : NOTE.phoneMissing);
   // The CV never fills email or the main mobile. Only a second, different one is offered.
-  if (p.email && p.cvEmail && p.cvEmail !== p.email) raw.altEmail = p.cvEmail;
   if (p.phone && p.cvPhone && p.cvPhone !== p.phone) raw.altMobile = p.cvPhone;
 
   if (p.currentLocation) raw.currentLocation = p.currentLocation;
