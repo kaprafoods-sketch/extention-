@@ -329,9 +329,15 @@ describe("Resdex value rules", () => {
 
 describe("readable pages", () => {
   it("only Resdex over https", () => {
-    expect(readableOrigin("https://resdex.naukri.com/v3/preview?tabKey=profile")).toBe("https://resdex.naukri.com/*");
+    expect(readableOrigin("https://resdex.naukri.com/v3/preview?tabKey=profile")).toBe("https://*.naukri.com/*");
     expect(readableOrigin("http://resdex.naukri.com/v3/preview")).toBeNull();
-    expect(readableOrigin("https://www.naukri.com/resdex")).toBeNull();
+    expect(readableOrigin("https://www.naukri.com/resdex")).toBe("https://*.naukri.com/*");
+    expect(readableOrigin("https://recruit.naukri.com/Recruiter/profile")).toBe("https://*.naukri.com/*");
+    expect(readableOrigin("https://www.naukri.com/jobs-in-pune")).toBeNull();
+    expect(readableOrigin("https://naukri.com/")).toBeNull();
+    expect(readableOrigin("https://www.resdex.com/anything")).toBe("https://*.resdex.com/*");
+    expect(readableOrigin("https://resdex.com/")).toBe("https://*.resdex.com/*");
+    expect(readableOrigin("https://notnaukri.com/resdex")).toBeNull();
     expect(readableOrigin("https://resdex.naukri.com.evil.example/x")).toBeNull();
     expect(readableOrigin("chrome://extensions")).toBeNull();
     expect(readableOrigin("")).toBeNull();
