@@ -3,3 +3,4 @@ dist/
 *.zip
 .DS_Store
 dist-e2e/
+.claude/worktrees/
