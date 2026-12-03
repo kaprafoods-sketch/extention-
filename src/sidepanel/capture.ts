@@ -119,7 +119,9 @@ export class CaptureView {
     fill(this.pageBox,
       h("div", { class: "page-actions" },
         h("button", { type: "button", class: "btn secondary small", disabled: !!working || this.busy, onclick: () => this.readPage() },
-          working === "page" ? "Reading page…" : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page"),
+          working === "page" ? "Reading page…"
+            : urlKey(this.tabUrl) !== urlKey(this.profileUrl) ? "Capture this page"
+            : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page"),
         this.pdf ? null : h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getCv() },
           working === "cv" ? "Getting CV…" : "Get attached CV")),
       message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null,
@@ -183,10 +185,20 @@ export class CaptureView {
   }
 
   /** The recruiter moved to another page. Never throw away typed work without asking. */
+  /** True when the recruiter typed into this form (page and CV values can always be read again). */
+  private hasTyped(): boolean {
+    return this.isDirty() && Object.values(this.sources).includes("typed");
+  }
+
+  /**
+   * The recruiter moved to another page. The form moves with them, and the old form stays as a
+   * draft for its page. Only when they typed something does the panel ask first.
+   */
   private onTabChanged(): void {
-    if (urlKey(this.tabUrl) === urlKey(this.profileUrl)) { this.movedBar.hidden = true; return; }
+    if (urlKey(this.tabUrl) === urlKey(this.profileUrl)) { this.movedBar.hidden = true; this.renderPageBox(this.pageMsg); return; }
     if (this.busy) return;
-    if (!this.isDirty()) { void this.loadPage(this.tabUrl); return; }
+    if (!this.hasTyped()) { void this.loadPage(this.tabUrl); return; }
+    this.renderPageBox(this.pageMsg);
     this.movedBar.replaceChildren(
       h("span", {}, `This form is for ${shortUrl(this.profileUrl)}. You are now on a different page.`),
       h("button", { type: "button", class: "btn link", onclick: () => void this.loadPage(this.tabUrl) }, "Start a capture for this page"));
@@ -330,12 +342,17 @@ export class CaptureView {
    * Once allowed, the request resolves straight away without a prompt.
    */
   private readPage(): void {
-    const origin = readableOrigin(this.profileUrl);
-    if (!origin || this.busy) return;
+    // The tab is on another page than this form: capture that page (this form stays as a draft).
+    const moved = urlKey(this.tabUrl) !== urlKey(this.profileUrl);
+    const origin = readableOrigin(moved ? this.tabUrl : this.profileUrl);
+    if (this.busy) return;
+    if (!origin) { if (moved) void this.loadPage(this.tabUrl); return; }
     chrome.permissions.request({ origins: [origin] }).then(
-      (granted) => granted
-        ? void this.readPageNow(false)
-        : this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages. Click Read this page again and choose Allow.", bad: true }),
+      async (granted) => {
+        if (!granted) return this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages. Click Read this page again and choose Allow.", bad: true });
+        if (moved) { this.autoReadKey = ""; await this.loadPage(this.tabUrl); return; } // loadPage reads it
+        await this.readPageNow(false);
+      },
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
 
@@ -375,7 +392,7 @@ export class CaptureView {
     const gen = this.readGen;
     // Never read one page into a form that belongs to another.
     if (tabId === undefined || urlKey(this.tabUrl) !== urlKey(forUrl)) {
-      if (!auto) this.renderPageBox({ text: "Go back to the page this form is for, then read it.", bad: true });
+      if (!auto && tabId !== undefined) void this.loadPage(this.tabUrl);
       return;
     }
     this.renderPageBox(undefined, "page");
@@ -470,9 +487,7 @@ export class CaptureView {
     const origin = readableOrigin(this.profileUrl);
     const tabId = this.tabId;
     if (!origin || this.busy || tabId === undefined) return;
-    if (urlKey(this.tabUrl) !== urlKey(this.profileUrl)) {
-      return this.renderPageBox({ text: "Go back to the page this form is for, then try again.", bad: true });
-    }
+    if (urlKey(this.tabUrl) !== urlKey(this.profileUrl)) return this.readPage();
     const gen = this.readGen;
     chrome.permissions.request({ origins: [origin] }).then(
       async (granted) => {
@@ -565,9 +580,12 @@ export class CaptureView {
 
   private async parse(): Promise<void> {
     if (!this.pdf) return;
+    const pdf = this.pdf;
+    const forUrl = urlKey(this.profileUrl);
     this.renderCv(undefined, "Reading CV…");
-    const res = await api.parseCv(this.token, this.pdf.base64, this.pdf.name);
-    if (this.disposed) return;
+    const res = await api.parseCv(this.token, pdf.base64, pdf.name);
+    // The recruiter may have moved to another candidate while the CV was read: drop the result.
+    if (this.disposed || this.pdf !== pdf || urlKey(this.profileUrl) !== forUrl) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
       return this.renderCv({ text: res.message, bad: true });

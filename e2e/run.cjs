@@ -321,10 +321,14 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await shot("09-cv-primary");
 
   // Resdex lazy loads the CV frame: the panel looks again for a few seconds.
+  // The form holds typed work, so the panel asks; the read button itself captures the new page
+  // (it used to stop at "Go back to the page this form is for").
   await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=employed&cv=late");
   await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
-  await page.click(".capture > .notice.warn .btn.link");
+  check("with typed work, moving page asks and the button says Capture this page", (await page.textContent(".page-read .btn")) === "Capture this page");
+  await page.click(".page-read .btn");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("cv=late"));
+  check("the read button captures the page the tab is on, no dead end", !(await page.textContent(".page-read")).includes("Go back"));
   await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") === "Ananya");
   check("CV not loaded yet at first read", (await page.locator(".cv-name").count()) === 0);
   await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("resdex-cv.pdf"), null, { timeout: 12000 }).catch(() => {});
@@ -334,9 +338,10 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   // Single page app: the address changes before the next candidate's content arrives.
   const mainOf = (f) => /<main[\s\S]*<\/main>/.exec(fs.readFileSync(path.join(FIX, `${f}.html`), "utf8"))[0];
   await rdx.evaluate(() => history.pushState({}, "", "/v3/preview?tabKey=profile&f=spa"));
-  await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
-  await page.click(".capture > .notice.warn .btn.link");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("f=spa"));
+  check("with only page and CV values, the form follows the tab by itself", await page.locator(".capture > .notice.warn").isHidden());
+  const keptDrafts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
+  check("the previous candidate's form is kept as a draft for its page", Object.entries(keptDrafts.drafts || {}).some(([k, d]) => k.includes("cv=late") && d.values.firstName === "Ananya"));
   await page.waitForFunction(() => document.querySelector(".page-read > .error")?.textContent.includes("previous candidate"), null, { timeout: 15000 }).catch(() => {});
   check("a page still showing the previous candidate is not read into the new form", (await page.textContent(".page-read")).includes("previous candidate")
     && (await val("firstName")) === "", await page.textContent(".page-read"));
@@ -356,8 +361,6 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("starting over captures the candidate now on screen", (await val("firstName")) === "Ananya" && (await val("expectedCTC")) === "6");
 
   await rdx.goto("https://resdex.naukri.com/v3/search?f=none");
-  await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
-  await page.click(".capture > .notice.warn .btn.link");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("search"));
   await page.waitForTimeout(500);
   check("reading on open stays quiet on a page that is not a profile", (await page.locator(".page-read > .error").count()) === 0);
