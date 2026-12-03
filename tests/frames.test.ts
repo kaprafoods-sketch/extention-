@@ -121,7 +121,8 @@ describe("readProfileFrames", () => {
     expect(r.values.resumeText).toMatch(/^KABIR MEHTA/);
     expect(r.values).not.toHaveProperty("primaryMobile");
     expect(r.notes).toContain(NOTE.phoneHidden);
-    expect(r.diagnostics).toContain("CV preview text taken from another frame");
+    expect(r.diagnostics.some((d) => d.startsWith("attached CV text read"))).toBe(true);
+    expect(r.cvText).toMatch(/^KABIR MEHTA/);
   });
 
   it("fails with a message that says what was missing", () => {
@@ -180,7 +181,7 @@ describe("captureFrame", () => {
     const doc = (main: unknown, body: unknown) => ({ documentElement: { outerHTML: "<html></html>" }, body, querySelector: () => main });
     g.document = doc(null, { innerText: "Key skills" });
     const revived = new Function(`return (${captureFrame.toString()})`)() as typeof captureFrame;
-    expect(revived()).toEqual({ url: "https://resdex.naukri.com/v3/preview", html: "<html></html>", text: "Key skills" });
+    expect(revived()).toEqual({ url: "https://resdex.naukri.com/v3/preview", html: "<html></html>", text: "Key skills", cvText: "" });
     g.document = doc(null, null);
     expect(revived().text).toBe("");
   });
@@ -190,5 +191,37 @@ describe("captureFrame", () => {
     g.document = { documentElement: { outerHTML: "<html></html>" }, body: { innerText: "recruiter@uhire.tech\nAnanya\nRahul Fakename" },
       querySelector: (sel: string) => (sel === "main#cv-main-content" ? { innerText: "Ananya" } : null) };
     expect(captureFrame().text).toBe("Ananya");
+  });
+});
+
+describe("the attached CV inside iframe#cv-iframe (live Resdex)", () => {
+  const g = globalThis as Record<string, unknown>;
+  afterEach(() => { delete g.location; delete g.document; });
+
+  it("captureFrame reads the srcdoc frame's text from the frame that holds it", () => {
+    g.location = { href: "https://resdex.naukri.com/v3/preview" };
+    const cvDoc = { body: { innerText: "KABIR MEHTA\nRisk Analyst" } };
+    g.document = { documentElement: { outerHTML: "<html></html>" }, body: { innerText: "page" },
+      querySelector: (sel: string) => (sel === "iframe#cv-iframe" ? { contentDocument: cvDoc } : null) };
+    expect(captureFrame().cvText).toBe("KABIR MEHTA\nRisk Analyst");
+  });
+
+  it("captureFrame gives empty CV text when the frame is missing, not loaded, or blocked", () => {
+    g.location = { href: "https://resdex.naukri.com/v3/preview" };
+    const base = { documentElement: { outerHTML: "<html></html>" }, body: { innerText: "page" } };
+    g.document = { ...base, querySelector: () => null };
+    expect(captureFrame().cvText).toBe("");
+    g.document = { ...base, querySelector: (sel: string) => (sel === "iframe#cv-iframe" ? { contentDocument: { body: null } } : null) };
+    expect(captureFrame().cvText).toBe("");
+    g.document = { ...base, querySelector: (sel: string) => (sel === "iframe#cv-iframe" ? { get contentDocument() { throw new Error("blocked"); } } : null) };
+    expect(captureFrame().cvText).toBe("");
+  });
+
+  it("pickProfileFrame prefers the profile frame's own CV text, and ignores a CV that has not loaded", () => {
+    const cv = "PRIYA NAIR\npriya.n@example.com\n" + "Built credit risk models in SAS and Python. ".repeat(8);
+    const withCv = { ...frame(0, PROFILE_TEXT, STRUCTURED_HTML), cvText: cv };
+    expect(pickProfileFrame([withCv])?.cvFrameText).toBe(cv.trim());
+    const notLoaded = { ...frame(0, PROFILE_TEXT, STRUCTURED_HTML), cvText: "  " };
+    expect(pickProfileFrame([notLoaded])?.cvFrameText).toBeUndefined();
   });
 });

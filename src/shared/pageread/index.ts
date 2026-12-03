@@ -14,7 +14,11 @@ export type PageRead =
 
 /** The result of reading every frame of a tab: also says which frame and reader were used. */
 export type FramesRead =
-  | { ok: true; values: FormValues; dropped: Dropped[]; notes: string[]; frameId: number; reader: "structure" | "text"; diagnostics: string[] }
+  | {
+      ok: true; values: FormValues; dropped: Dropped[]; notes: string[]; frameId: number; reader: "structure" | "text"; diagnostics: string[];
+      /** The attached CV's text, when it has loaded. The panel turns it into a PDF and reads it as the CV. */
+      cvText: string | null;
+    }
   | { ok: false; message: string; diagnostics: string[] };
 
 /** `doc` is parsed with DOMParser, so the page's scripts never run in the panel. */
@@ -87,7 +91,7 @@ export function readProfileFrames(frames: readonly FrameCapture[], now: Date = n
     `frame ${frame.frameId} of ${frames.length}`,
     `structure reader: ${structure ? "read the profile" : "no profile container"}`,
     `text reader: ${text ? "read the profile" : "text does not look like a profile"}`,
-    ...(cvFrameText ? ["CV preview text taken from another frame"] : []),
+    cvFrameText ? `attached CV text read (${cvFrameText.length} characters)` : "attached CV text not loaded yet",
     ...profileDiagnostics(frame.text),
   ];
   if (!structure && !text) {
@@ -96,5 +100,5 @@ export function readProfileFrames(frames: readonly FrameCapture[], now: Date = n
   }
 
   const { values, dropped, notes } = finishRead(mergeReads(structure, text), now);
-  return { ok: true, values, dropped, notes, frameId: frame.frameId, reader: structure ? "structure" : "text", diagnostics };
+  return { ok: true, values, dropped, notes, frameId: frame.frameId, reader: structure ? "structure" : "text", diagnostics, cvText: cvFrameText ?? null };
 }

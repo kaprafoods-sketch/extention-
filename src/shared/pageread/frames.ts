@@ -12,6 +12,11 @@ export interface FrameCapture {
   html: string;
   /** document.body.innerText, captured in the page. */
   text: string;
+  /**
+   * Text of the attached CV. Live Resdex renders it inside <iframe id="cv-iframe" srcdoc=…>,
+   * which is same-origin, so the frame holding the profile reads it directly.
+   */
+  cvText?: string;
 }
 
 export interface PickedFrame {
@@ -26,21 +31,31 @@ export interface PickedFrame {
  * Runs in every frame of the recruiter's tab through chrome.scripting.executeScript, which
  * serialises it: it must not use imports, closures or anything outside its own body.
  */
-export function captureFrame(): { url: string; html: string; text: string } {
+export function captureFrame(): { url: string; html: string; text: string; cvText: string } {
   // Where the profile container exists, only its text is read: the page around it holds the
   // recruiter's own header and other candidates ("similar profiles"), and the text reader takes
   // everything after the CV label as CV text.
   const main = document.querySelector<HTMLElement>("main#cv-main-content");
+  // The attached CV: text injected into a same-origin srcdoc frame. It is lazy loaded, so it can
+  // still be empty; the panel tries again. innerText leaves out Naukri's tracking image.
+  let cvText = "";
+  try {
+    const cvFrame = document.querySelector<HTMLIFrameElement>("iframe#cv-iframe");
+    cvText = cvFrame?.contentDocument?.body?.innerText ?? "";
+  } catch { cvText = ""; }
   return {
     url: location.href,
     html: document.documentElement.outerHTML,
     text: (main ?? document.body)?.innerText ?? "",
+    cvText,
   };
 }
 
 const STRUCTURE_RE = /<main\b[^>]*\bid\s*=\s*["']?cv-main-content["'\s>]/i;
 const CONTACT_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/;
 const CV_TEXT_MAX = 30000;
+/** Less text than this in the CV frame means it has not loaded (or is not a CV). */
+export const CV_TEXT_MIN = 200;
 
 /** True when the HTML holds the profile container the structure reader needs. */
 export function hasProfileStructure(html: string): boolean {
@@ -59,11 +74,13 @@ export function pickProfileFrame(frames: readonly FrameCapture[]): PickedFrame |
   const texty = frames.filter((f) => looksLikeProfile(f.text)).sort(byTextLength);
   const frame = structured[0] ?? texty[0];
   if (!frame) return null;
-  const cv = frames.filter((f) => f !== frame && looksLikeCvFrame(f)).sort(byTextLength)[0];
+  // First choice: the CV frame the profile frame read itself. Else a child frame that reads like a CV.
+  const own = (frame.cvText ?? "").trim();
+  const cv = own.length >= CV_TEXT_MIN ? own : frames.filter((f) => f !== frame && looksLikeCvFrame(f)).sort(byTextLength)[0]?.text;
   return {
     frame,
     via: structured[0] ? "structure" : "text",
-    ...(cv ? { cvFrameText: cv.text.slice(0, CV_TEXT_MAX) } : {}),
+    ...(cv ? { cvFrameText: cv.slice(0, CV_TEXT_MAX) } : {}),
   };
 }
 
