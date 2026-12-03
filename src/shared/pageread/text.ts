@@ -586,13 +586,14 @@ export function parseResdexText(text: string, url: string, opts: { cvText?: stri
 
 /** Notes shown to the recruiter. Shared wording with resdex.ts where both readers say the same thing. */
 export const NOTE = {
-  phoneHidden: "Phone number is not revealed on Resdex. Click View phone number and read the page again, or get it on the call.",
+  // Same wording as the structure reader (resdex.ts), so a note both readers give shows once.
+  phoneHidden: "Phone not revealed yet. Click View phone number on Resdex, then read again.",
   phoneMissing: "No phone number on the page. Get it on the call.",
-  ctcTotal: "Current CTC is Naukri's total. Confirm the fixed and variable split on the call.",
-  servingNoLwd: "Serving notice on Resdex, but no last working day is shown. Ask on the call.",
-  hiddenLocations: (n: number) => `Resdex hides ${n} more preferred location${n === 1 ? "" : "s"} behind "+${n} more". Open them on the page, then read it again.`,
+  ctcTotal: "Current CTC is Naukri's total. Confirm the fixed and variable split.",
+  servingNoLwd: "Serving notice, but no last working day is shown. Ask for it on the call.",
+  hiddenLocations: (n: number) => `Resdex folded ${n} preferred location${n === 1 ? "" : "s"} behind "+${n} more". Open them on the page, then read it again.`,
   hiddenSkills: (n: number) => `Resdex folded ${n} key skill${n === 1 ? "" : "s"} behind "+${n} more". Open them on the page, then read it again.`,
-  singleName: "Resdex shows a single word name. Confirm the last name on the call.",
+  singleName: "Resdex shows a single name. Last name is required, so confirm it on the call.",
   cvMissing: "The attached CV preview did not load. Scroll to Attached CV until it shows, then read the page again.",
 } as const;
 

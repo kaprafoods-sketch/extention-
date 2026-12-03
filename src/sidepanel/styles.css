@@ -147,3 +147,9 @@ input:disabled { background: var(--wash); }
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+
+.page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.page-read details.diag { margin-top: 6px; font-size: 12px; color: var(--muted, #666); }
+.page-read details.diag ul { margin: 4px 0 0; padding-left: 18px; }
+.conflict-box ul.conflicts { margin: 6px 0 0; padding-left: 18px; }
+.conflict-box li { margin-bottom: 4px; }

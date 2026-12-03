@@ -4,7 +4,10 @@ import { BODY_MAX_BYTES, EMAIL_CHECK_DEBOUNCE_MS, PORTAL_BASE } from "../shared/
 import { fieldsForMessage, mapErrorList } from "../shared/errors";
 import { PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
 import { mergeIntoEmpty, normalizeParsedCv, type Dropped, type ParsedCv } from "../shared/normalize";
-import { readableOrigin, readProfileHtml } from "../shared/pageread";
+import { findConflicts, resolveConflict, type Conflict } from "../shared/conflicts";
+import { CV_FETCH_ARGS, cvErrorMessage, findAttachedCv, readCvFetchResult } from "../shared/cvfetch";
+import { profileToMarkdown } from "../shared/export/markdown";
+import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
 import { readPdf, type PdfFile } from "../shared/pdf";
 import { detectPlatform, shortUrl, urlKey } from "../shared/platform";
 import { deleteDraft, getDraft, saveDraft, type FieldSource } from "../shared/storage";
@@ -34,6 +37,12 @@ export class CaptureView {
   private emailTimer = 0;
   private emailCheck: AbortController | null = null;
   private disposed = false;
+  /** The frame the last page read used: the attached CV is looked for there only. */
+  private profileFrameId = 0;
+  /** Page the panel last read by itself, so it reads each page once without a click. */
+  private autoReadKey = "";
+  private pageNotesList: string[] = [];
+  private pageDropped: Dropped[] = [];
 
   private form = new FormView((key) => this.onFieldInput(key));
   private platformSelect = h("select", { class: "platform", "aria-label": "Source", onchange: () => this.onPlatformChange() },
@@ -47,6 +56,7 @@ export class CaptureView {
   private topError = h("div", { class: "notice bad", role: "alert", hidden: true });
   private saveBtn = h("button", { type: "button", class: "btn primary", onclick: () => void this.save() }, "Save to Uhire");
   private footNote = h("div", { class: "foot-note" });
+  private mdBtn = h("button", { type: "button", class: "btn link", onclick: () => this.downloadMarkdown() }, "Download as Markdown");
   private body = h("div", { class: "capture" });
   private fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", hidden: true, onchange: () => {
     const f = this.fileInput.files?.[0];
@@ -87,21 +97,26 @@ export class CaptureView {
       this.pageBox, this.pageNotes,
       this.cvBox, this.cvNotes, this.fileInput,
       this.form.el,
-      h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote),
+      h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote, this.mdBtn),
     );
     this.renderCv();
     this.renderPageBox();
   }
 
   /** "Read this page" for pages the panel knows how to read (Resdex profiles). */
-  private renderPageBox(message?: { text: string; bad?: boolean }, working?: string): void {
+  private renderPageBox(message?: { text: string; bad?: boolean; details?: string[] }, working?: string): void {
     const readable = !!readableOrigin(this.profileUrl);
     this.pageBox.hidden = !readable;
     if (!readable) return clear(this.pageBox);
     fill(this.pageBox,
-      h("button", { type: "button", class: "btn secondary small", disabled: !!working || this.busy, onclick: () => this.readPage() },
-        working ?? "Read this page"),
-      message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null);
+      h("div", { class: "page-actions" },
+        h("button", { type: "button", class: "btn secondary small", disabled: !!working || this.busy, onclick: () => this.readPage() },
+          working === "page" ? "Reading page…" : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page"),
+        this.pdf ? null : h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.fetchCv() },
+          working === "cv" ? "Getting CV…" : "Get attached CV")),
+      message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null,
+      message?.details?.length ? h("details", { class: "diag" }, h("summary", {}, "What the panel saw"),
+        h("ul", {}, ...message.details.map((d) => h("li", {}, d)))) : null);
   }
 
   private renderCv(message?: { text: string; bad?: boolean }, working?: string): void {
@@ -144,6 +159,7 @@ export class CaptureView {
     const onActivated: Parameters<typeof chrome.tabs.onActivated.addListener>[0] = (info) => { if (info.windowId === win.id) void read(); };
     const onUpdated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] = (_id, change, tab) => {
       if (change.url && tab.active && tab.windowId === win.id) void read();
+      else if (change.status === "complete" && tab.active && tab.windowId === win.id && urlKey(tab.url) === urlKey(this.profileUrl)) void this.autoRead();
     };
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);
@@ -192,9 +208,26 @@ export class CaptureView {
     this.pageLabel.textContent = shortUrl(url);
     this.pageLabel.title = url;
     this.renderCv(draft?.hadCv ? { text: "Draft restored. Attach the CV again, it is not kept in drafts." } : undefined);
+    this.pageNotesList = [];
+    this.pageDropped = [];
+    this.profileFrameId = 0;
     this.renderPageBox();
     this.refreshSave();
     this.scheduleEmailCheck(0);
+    void this.autoRead();
+  }
+
+  /**
+   * Reads a readable page once without a click, but only where the recruiter already allowed
+   * reading (Chrome only asks inside a click). Fills empty fields only, like every source.
+   */
+  private async autoRead(): Promise<void> {
+    const origin = readableOrigin(this.profileUrl);
+    const key = urlKey(this.profileUrl);
+    if (!origin || this.busy || this.autoReadKey === key) return;
+    const allowed = await chrome.permissions.contains({ origins: [origin] }).catch(() => false);
+    if (!allowed || this.disposed || urlKey(this.profileUrl) !== key) return;
+    await this.readPageNow(true);
   }
 
   // ---- drafts ---------------------------------------------------------------------------
@@ -292,37 +325,45 @@ export class CaptureView {
     if (!origin || this.busy) return;
     chrome.permissions.request({ origins: [origin] }).then(
       (granted) => granted
-        ? void this.readPageNow()
-        : this.renderPageBox({ text: "Uhire Capture needs your permission to read Resdex pages. Click Read this page again and choose Allow.", bad: true }),
+        ? void this.readPageNow(false)
+        : this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages. Click Read this page again and choose Allow.", bad: true }),
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
 
-  private async readPageNow(): Promise<void> {
+  /** Copies every frame of the tab (Resdex can show the profile inside a frame). */
+  private async captureFrames(tabId: number): Promise<FrameCapture[]> {
+    const run = async (allFrames: boolean) => {
+      const results = await chrome.scripting.executeScript({ target: { tabId, allFrames }, func: captureFrame });
+      return results
+        .filter((r) => r.result && typeof (r.result as { html?: unknown }).html === "string")
+        .map((r) => ({ frameId: r.frameId, ...(r.result as Omit<FrameCapture, "frameId">) }));
+    };
+    // One frame Chrome will not enter (another site's frame) fails the whole all-frames call.
+    try { return await run(true); } catch { return await run(false).catch(() => []); }
+  }
+
+  /** `auto`: started by the panel itself, so a page that is not a profile stays quiet. */
+  private async readPageNow(auto: boolean): Promise<void> {
     const forUrl = this.profileUrl;
     const tabId = this.tabId;
     // Never read one page into a form that belongs to another.
     if (tabId === undefined || urlKey(this.tabUrl) !== urlKey(forUrl)) {
-      return this.renderPageBox({ text: "Go back to the page this form is for, then read it.", bad: true });
+      if (!auto) this.renderPageBox({ text: "Go back to the page this form is for, then read it.", bad: true });
+      return;
     }
-    this.renderPageBox(undefined, "Reading page…");
-    let got: { url: string; html: string } | undefined;
-    try {
-      // Copies the page as it is on screen. Nothing runs in the page beyond this, and the HTML
-      // never leaves the panel: only the checked form values are sent when the recruiter saves.
-      const [res] = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => ({ url: location.href, html: document.documentElement.outerHTML }),
-      });
-      got = res?.result as typeof got;
-    } catch {
-      got = undefined;
-    }
+    this.renderPageBox(undefined, "page");
+    // Copies the page as it is on screen. Nothing runs in the page beyond this, and the HTML
+    // never leaves the panel: only the checked form values are sent when the recruiter saves.
+    const frames = await this.captureFrames(tabId);
     if (this.disposed || urlKey(this.profileUrl) !== urlKey(forUrl)) return;
-    if (!got || typeof got.html !== "string") return this.renderPageBox({ text: "Could not read this page. Reload it and try again.", bad: true });
-    if (urlKey(got.url) !== urlKey(forUrl)) return this.renderPageBox({ text: "The tab moved to another page while reading. Try again.", bad: true });
+    const top = frames.find((f) => f.frameId === 0) ?? frames[0];
+    if (!top) return this.renderPageBox(auto ? undefined : { text: "Could not read this page. Reload it and try again.", bad: true });
+    if (urlKey(top.url) !== urlKey(forUrl)) return this.renderPageBox(auto ? undefined : { text: "The tab moved to another page while reading. Try again.", bad: true });
 
-    const read = readProfileHtml(got.html);
-    if (!read.ok) return this.renderPageBox({ text: read.message, bad: true });
+    const read = readProfileFrames(frames, new Date());
+    if (!read.ok) return this.renderPageBox(auto ? undefined : { text: read.message, bad: true, details: read.diagnostics });
+    this.autoReadKey = urlKey(forUrl);
+    this.profileFrameId = read.frameId;
     const values = this.form.getValues();
     const filled = mergeIntoEmpty(values, read.values);
     for (const key of filled) this.sources[key] = "page";
@@ -330,9 +371,12 @@ export class CaptureView {
     this.form.setSources(this.sources);
     this.form.clearErrors(filled);
     this.topError.hidden = true;
-    this.renderPageBox({ text: filled.length
-      ? `Filled ${filled.length} field${filled.length === 1 ? "" : "s"} from this page. Check them before saving.`
+    const shown = filled.filter((k) => k !== "resumeText").length;
+    this.renderPageBox({ text: shown
+      ? `Filled ${shown} field${shown === 1 ? "" : "s"} from this page. Check them before saving.`
       : "Nothing new to fill from this page." });
+    this.pageNotesList = read.notes;
+    this.pageDropped = read.dropped;
     this.renderDropped(this.pageNotes, read.dropped, "this page", read.notes);
     if (filled.includes("email")) {
       this.exists = null;
@@ -341,6 +385,58 @@ export class CaptureView {
       this.scheduleEmailCheck(0);
     }
     this.scheduleDraft();
+  }
+
+  /**
+   * Fetches the CV Resdex shows for this candidate: one request at most, in the frame that holds
+   * the profile, with the recruiter's own Resdex session. Then it goes through the same checks as
+   * a CV the recruiter attaches by hand.
+   */
+  private fetchCv(): void {
+    const origin = readableOrigin(this.profileUrl);
+    if (!origin || this.busy) return;
+    chrome.permissions.request({ origins: [origin] }).then(
+      (granted) => granted ? void this.fetchCvNow() : this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true }),
+      () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
+  }
+
+  private async fetchCvNow(): Promise<void> {
+    const forUrl = this.profileUrl;
+    const tabId = this.tabId;
+    if (tabId === undefined || urlKey(this.tabUrl) !== urlKey(forUrl)) {
+      return this.renderPageBox({ text: "Go back to the page this form is for, then try again.", bad: true });
+    }
+    this.renderPageBox(undefined, "cv");
+    let result;
+    try {
+      const [res] = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [this.profileFrameId] }, func: findAttachedCv, args: CV_FETCH_ARGS,
+      });
+      result = readCvFetchResult(res?.result);
+    } catch {
+      result = readCvFetchResult(null);
+    }
+    if (this.disposed || urlKey(this.profileUrl) !== urlKey(forUrl)) return;
+    if ("error" in result) return this.renderPageBox({ text: cvErrorMessage(result.error), bad: true });
+    const bin = atob(result.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    await this.attach(new File([bytes], result.filename, { type: "application/pdf" }));
+    this.renderPageBox(this.pdf ? { text: "Attached the CV from Resdex. Click Fill form from CV to read it." } : undefined);
+  }
+
+  private downloadMarkdown(): void {
+    const { filename, markdown } = profileToMarkdown({
+      values: this.form.getValues(), platform: this.platform, profileUrl: this.profileUrl,
+      notes: this.pageNotesList,
+      dropped: this.pageDropped.map((d) => ({ label: d.label, value: d.value, reason: d.reason })),
+    });
+    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+    const a = h("a", { href: url, download: filename, hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   /** Values a source offered that the form could not take, so the recruiter can fill them by hand. */
@@ -370,6 +466,7 @@ export class CaptureView {
     this.parsed = null;
     clear(this.cvNotes);
     this.renderCv();
+    this.renderPageBox();
     this.scheduleDraft();
   }
 
@@ -385,7 +482,8 @@ export class CaptureView {
     this.parsed = res.data.parsed ?? {};
     const { values: incoming, dropped, emailSuggestion } = normalizeParsedCv(this.parsed);
     const values = this.form.getValues();
-    const filled = mergeIntoEmpty(values, incoming);
+    const { fill: toFill, conflicts } = findConflicts(values, incoming, this.sources);
+    const filled = mergeIntoEmpty(values, toFill);
     for (const key of filled) this.sources[key] = "cv";
     this.form.setValues(values);
     this.form.setSources(this.sources);
@@ -396,7 +494,37 @@ export class CaptureView {
       ? `Filled ${shown} field${shown === 1 ? "" : "s"} from the CV. Check them before saving.`
       : "Nothing new to fill from this CV." });
     this.renderCvNotes(dropped, emailSuggestion);
+    this.renderConflicts(conflicts);
     this.scheduleDraft();
+  }
+
+  /** Where the CV disagrees with a value the page filled: the recruiter picks, nothing is replaced silently. */
+  private renderConflicts(conflicts: Conflict[]): void {
+    if (!conflicts.length) return;
+    const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v));
+    const list = h("ul", { class: "conflicts" });
+    for (const c of conflicts) {
+      const row = h("li", {});
+      const choose = (choice: "keep" | "use") => {
+        const res = resolveConflict(this.form.getValues(), this.sources, c, choice);
+        if (!res.applied) return fill(row, h("span", { class: "muted" }, `${c.label}: changed since, left as it is.`));
+        if (choice === "use") {
+          this.form.setValue(c.key, res.values[c.key]!);
+          this.sources = res.sources;
+          this.form.setSources(this.sources);
+          this.scheduleDraft();
+        }
+        row.remove();
+        if (!list.children.length) box.remove();
+      };
+      fill(row, h("strong", {}, `${c.label}: `), `form has "${show(c.current)}", CV says "${show(c.incoming)}" `,
+        h("button", { type: "button", class: "btn link", onclick: () => choose("keep") }, "Keep"),
+        h("button", { type: "button", class: "btn link", onclick: () => choose("use") }, "Use CV"));
+      list.append(row);
+    }
+    const box = h("div", { class: "notice warn conflict-box" },
+      h("div", {}, `The CV disagrees on ${conflicts.length} field${conflicts.length === 1 ? "" : "s"}. Pick which to keep.`), list);
+    this.cvNotes.append(box);
   }
 
   private renderCvNotes(dropped: Dropped[], emailSuggestion: string | null): void {

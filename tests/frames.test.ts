@@ -177,10 +177,18 @@ describe("captureFrame", () => {
 
   it("is self contained, so it still works once serialised for executeScript", () => {
     g.location = { href: "https://resdex.naukri.com/v3/preview" };
-    g.document = { documentElement: { outerHTML: "<html></html>" }, body: { innerText: "Key skills" } };
+    const doc = (main: unknown, body: unknown) => ({ documentElement: { outerHTML: "<html></html>" }, body, querySelector: () => main });
+    g.document = doc(null, { innerText: "Key skills" });
     const revived = new Function(`return (${captureFrame.toString()})`)() as typeof captureFrame;
     expect(revived()).toEqual({ url: "https://resdex.naukri.com/v3/preview", html: "<html></html>", text: "Key skills" });
-    g.document = { documentElement: { outerHTML: "<html></html>" }, body: null };
+    g.document = doc(null, null);
     expect(revived().text).toBe("");
+  });
+
+  it("reads only the profile container's text when there is one, never the header or other candidates", () => {
+    g.location = { href: "https://resdex.naukri.com/v3/preview" };
+    g.document = { documentElement: { outerHTML: "<html></html>" }, body: { innerText: "recruiter@uhire.tech\nAnanya\nRahul Fakename" },
+      querySelector: (sel: string) => (sel === "main#cv-main-content" ? { innerText: "Ananya" } : null) };
+    expect(captureFrame().text).toBe("Ananya");
   });
 });

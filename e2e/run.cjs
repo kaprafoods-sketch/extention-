@@ -220,10 +220,11 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
   await page.click(".capture > .notice.warn .btn.link");
   await page.waitForSelector(".page-read:not([hidden]) .btn");
-  check("Resdex profile detected and Read this page offered", (await page.inputValue(".platform")) === "resdex");
-  await page.click(".page-read .btn");
+  check("Resdex profile detected and reading offered", (await page.inputValue(".platform")) === "resdex");
+  // Reading is already allowed in this build, so the panel reads the profile without a click.
   await page.waitForSelector(".page-read > .ok, .page-read > .error");
   const readMsg = await page.textContent(".page-read");
+  check("an allowed profile page is read on open, once", /Filled \d+ fields/.test(readMsg) && (await page.textContent(".page-read .btn")) === "Read again", readMsg);
   const val = (k) => input(k).inputValue();
   check("page read fills the form", /Filled \d+ fields from this page/.test(readMsg)
     && (await val("firstName")) === "Ananya" && (await val("lastName")) === "Kulkarni"
@@ -234,6 +235,9 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("experience read as years and months", (await field("totalExperienceMonths").locator("input").nth(0).inputValue()) === "4"
     && (await field("totalExperienceMonths").locator("input").nth(1).inputValue()) === "6");
   check("candidate's email, not the recruiter's from the page header", (await val("email")) === "ananya.k@example.com");
+  const formText = JSON.stringify(await page.evaluate(() => [...document.querySelectorAll(".field input, .field textarea")].map((e) => e.value)));
+  check("nothing from other candidates in the sidebar (no alt email, no Rahul)", (await val("altEmail")) === "" && !/fakename|Globex|Kubernetes/i.test(formText), formText.slice(0, 120));
+  check("each call note shown once", (await page.locator(".page-notes > .notice").allTextContents()).every((t, i, all) => all.indexOf(t) === i));
   const skillsText = await val("skills");
   check("key skills only: not 'May also know', not other candidates", skillsText.includes("sql") && skillsText.includes("advanced excel")
     && !/Statistics|Java/.test(skillsText), skillsText);
@@ -241,6 +245,19 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("unreadable degree reported, not guessed", (await page.textContent(".page-notes")).includes("B.B.A. / B.M.S.") && (await val("ugDegree")) === "");
   await page.waitForFunction(() => document.querySelector('.field[data-key="email"] .slot')?.textContent.includes("New to Uhire"));
   check("duplicate check runs on the email read from the page", true);
+  check("call notes shown: CTC split and hidden phone", /fixed/i.test(await page.textContent(".page-notes")) && /Phone not revealed/.test(await page.textContent(".page-notes")));
+  let cvRequests = 0;
+  const countCv = (req) => { if (req.url().startsWith("https://resdex.naukri.com/") && !req.url().includes("f=")) cvRequests++; };
+  ctx.on("request", countCv);
+  await page.click("text=Get attached CV");
+  await page.waitForSelector(".page-read > .error");
+  ctx.off("request", countCv);
+  check("no attached CV on the page: says so and makes no request", (await page.textContent(".page-read > .error")).includes("No attached CV") && cvRequests === 0,
+    await page.textContent(".page-read > .error"));
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("text=Download as Markdown")]);
+  const mdText = fs.readFileSync(await dl.path(), "utf8");
+  check("Markdown export of the candidate", /^ananya-kulkarni-\d{4}-\d{2}-\d{2}\.md$/.test(dl.suggestedFilename()) && mdText.includes("Northwind Analytics")
+    && mdText.includes("To confirm on the call"), dl.suggestedFilename());
   await page.locator(".page-notes summary").click();
   await shot("08-resdex-read");
   await save.click();
@@ -255,9 +272,10 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
 
   await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=previous");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("f=previous"));
+  await page.waitForSelector(".page-read > .ok, .page-read > .error");
   await input("expectedCTC").fill("9");
   await page.click(".page-read .btn");
-  await page.waitForSelector(".page-read > .ok, .page-read > .error");
+  await page.waitForFunction(() => /Nothing new|Filled/.test(document.querySelector(".page-read > .ok")?.textContent || ""));
   const notes2 = await page.textContent(".page-notes");
   check("between jobs: past employer and ₹ 0 left empty and explained", (await val("currentCompany")) === "" && (await val("currentCTC")) === ""
     && /past job/.test(notes2) && /₹ 0/.test(notes2) && (await val("firstName")) === "Meera" && (await val("ugDegree")) === "BA", notes2.slice(0, 120));
@@ -267,9 +285,12 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
   await page.click(".capture > .notice.warn .btn.link");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("search"));
+  await page.waitForTimeout(500);
+  check("reading on open stays quiet on a page that is not a profile", (await page.locator(".page-read > .error").count()) === 0);
   await page.click(".page-read .btn");
   await page.waitForSelector(".page-read > .error");
-  check("a Resdex page that is not a profile says so", (await page.textContent(".page-read > .error")).includes("not a Resdex candidate profile"));
+  check("a Resdex page that is not a profile says so, with what was seen", (await page.textContent(".page-read > .error")).includes("not look like a Resdex candidate profile")
+    && (await page.locator(".page-read details.diag li").count()) > 0, await page.textContent(".page-read > .error"));
   await rdx.close();
   await page.bringToFront();
 

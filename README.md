@@ -97,3 +97,18 @@ replace the personal data the same way, and never commit a real candidate's page
   Offer details need offer in hand.
 - **PDF limit is 6.5 MB, not 7.** Base64 adds a third and the request is capped at 10 MB.
 - **Drafts do not keep the PDF.** A restored draft asks for the CV again.
+
+## Page reading (Naukri and Resdex)
+
+- **Hosts.** The extension may read `*.naukri.com` and `*.resdex.com` pages only after the recruiter allows it once. These are optional permissions. On naukri.com hosts other than `resdex.*`, a page is readable only when its path contains `resdex` or `recruit`.
+- **Reading on open.** If reading is already allowed, the panel reads a profile once when it opens and fills only empty fields. "Read again" reads it again. On a page that is not a profile, the automatic read says nothing; a click shows what the panel saw.
+- **Frames and readers.** Every frame of the tab is captured, and the frame holding the profile is picked. Two readers run on it:
+  - the structure reader (`pageread/resdex.ts`) reads `main#cv-main-content`;
+  - the text reader (`pageread/text.ts`) reads that container's visible text.
+  The structure reader wins on every field it gives; the text reader only fills the gaps.
+- **What the text reader sees.** Where the container exists, only its text is read. The rest of the page holds the recruiter's header and other candidates.
+- **Notes.** Things to confirm on the call (phone not revealed, CTC split, serving notice, hidden locations) show as notes. They are not guessed into fields.
+- **Attached CV.** "Get attached CV" makes at most one request, using the recruiter's own Resdex session, in the profile's frame. The file then goes through the same PDF checks as a hand-attached CV. On the saved fixtures, Resdex's "Download CV" is a button with no link, so this can only work where the page shows the CV in a frame, embed or PDF link. That is not yet confirmed on a live page.
+- **CV against page.** When the parsed CV disagrees with a value from the page, the panel lists both and the recruiter picks. Typed values and email are never challenged.
+- **Markdown.** "Download as Markdown" exports the form, the notes and the values that were not used.
+- **Not wired yet.** The GitHub and generic readers (`pageread/github.ts`, `generic.ts`) are tested but not used in the panel. Using them needs a decision on extra host permissions.

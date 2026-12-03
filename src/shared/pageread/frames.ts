@@ -27,10 +27,14 @@ export interface PickedFrame {
  * serialises it: it must not use imports, closures or anything outside its own body.
  */
 export function captureFrame(): { url: string; html: string; text: string } {
+  // Where the profile container exists, only its text is read: the page around it holds the
+  // recruiter's own header and other candidates ("similar profiles"), and the text reader takes
+  // everything after the CV label as CV text.
+  const main = document.querySelector<HTMLElement>("main#cv-main-content");
   return {
     url: location.href,
     html: document.documentElement.outerHTML,
-    text: document.body?.innerText ?? "",
+    text: (main ?? document.body)?.innerText ?? "",
   };
 }
 

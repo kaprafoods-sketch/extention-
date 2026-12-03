@@ -18,16 +18,16 @@ export type FramesRead =
   | { ok: false; message: string; diagnostics: string[] };
 
 /** `doc` is parsed with DOMParser, so the page's scripts never run in the panel. */
-export function readProfileDocument(doc: Document, now: Date = new Date()): PageRead {
+export function readProfileDocument(doc: Document, now: Date = new Date(), url?: string): PageRead {
   const snap = snapshotResdex(doc);
   if (!snap) return { ok: false, message: "This is not a Resdex candidate profile. Open a profile and try again." };
-  const { raw, dropped: early, notes } = interpretResdex(snap);
+  const { raw, dropped: early, notes } = interpretResdex(snap, { url, now });
   const { values, dropped } = normalizeValues(raw, now);
   return { ok: true, values, dropped: [...early, ...dropped], notes };
 }
 
-export function readProfileHtml(html: string, now: Date = new Date()): PageRead {
-  return readProfileDocument(new DOMParser().parseFromString(html, "text/html"), now);
+export function readProfileHtml(html: string, now: Date = new Date(), url?: string): PageRead {
+  return readProfileDocument(new DOMParser().parseFromString(html, "text/html"), now, url);
 }
 
 const isBlank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
@@ -55,10 +55,10 @@ export function mergeReads(structure: PageReadResult | null, text: PageReadResul
 }
 
 /** The structure reader on one frame's HTML, or null where there is no DOMParser (tests in node). */
-function readStructure(html: string): PageReadResult | null {
+function readStructure(html: string, url: string, now: Date): PageReadResult | null {
   if (typeof DOMParser === "undefined") return null;
   const snap = snapshotResdex(new DOMParser().parseFromString(html, "text/html"));
-  return snap ? interpretResdex(snap) : null;
+  return snap ? interpretResdex(snap, { url, now }) : null;
 }
 
 /** Form values from a merged read: the same checks as a CV, plus the hidden CV text. */
@@ -79,7 +79,7 @@ export function readProfileFrames(frames: readonly FrameCapture[], now: Date = n
   if (!picked) return { ok: false, ...notAProfileMessage(frames) };
   const { frame, cvFrameText } = picked;
 
-  const structure = readStructure(frame.html);
+  const structure = readStructure(frame.html, frame.url, now);
   const text = looksLikeProfile(frame.text)
     ? interpretResdexText(parseResdexText(frame.text, frame.url, cvFrameText ? { cvText: cvFrameText } : {}))
     : null;
