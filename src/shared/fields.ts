@@ -83,7 +83,6 @@ export const FIELDS: readonly FieldDef[] = [
   { key: "email", label: "Email", kind: "email", section: "personal", maxLen: 254 },
   { key: "primaryMobile", label: "Mobile", kind: "tel", section: "personal", half: true, placeholder: "9876543210" },
   { key: "altMobile", label: "Alt mobile", kind: "tel", section: "personal", half: true },
-  { key: "altEmail", label: "Alt email", kind: "email", section: "personal", maxLen: 254 },
   { key: "dob", label: "Date of birth", kind: "date", section: "personal", half: true },
   { key: "gender", label: "Gender", kind: "select", section: "personal", options: GENDERS, half: true },
   { key: "linkedInUrl", label: "LinkedIn URL", kind: "url", section: "personal", placeholder: "https://www.linkedin.com/in/…" },

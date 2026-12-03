@@ -100,7 +100,6 @@ describe("personal", () => {
   });
   it("wants alt contact details to differ", () => {
     expect(run({ primaryMobile: "9876543210", altMobile: "98765 43210" }).errors.altMobile).toBeTruthy();
-    expect(run({ altEmail: "Rahul.Sharma@gmail.com" }).errors.altEmail).toBeTruthy();
   });
   it("checks dob range, PAN and LinkedIn", () => {
     expect(run({ dob: "1939-12-31" }).errors.dob).toBeTruthy();

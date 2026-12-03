@@ -11,7 +11,18 @@ export function pdfProblem(bytes: number, head: Uint8Array): string | null {
   return null;
 }
 
+/**
+ * Word CVs (.doc, .docx). The Uhire API reads and stores PDF CVs only, so a Word file cannot be
+ * sent as it is; the recruiter is told how to turn it into a PDF.
+ */
+export const WORD_CV_MESSAGE = "This is a Word CV. Uhire takes PDF CVs only for now. Open it in Word and use File > Save As > PDF, then attach the PDF.";
+
+export function isWordFile(name: string, type: string): boolean {
+  return /\.docx?$/i.test(name) || /msword|officedocument\.wordprocessingml/i.test(type);
+}
+
 export async function readPdf(file: File): Promise<{ pdf: PdfFile } | { error: string }> {
+  if (isWordFile(file.name, file.type)) return { error: WORD_CV_MESSAGE };
   const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
   const error = pdfProblem(file.size, head);
   if (error) return { error };

@@ -7,12 +7,13 @@ What works today:
 - Pairing with a 6 character code from the portal, and a token check on startup
 - The full capture form, with every list field as a dropdown or chips so a wrong value cannot be typed
 - Live duplicate check on the email
+- On a Resdex profile, **Read this page** fills the empty fields from the profile on screen
 - Attach a CV (PDF), have Uhire AI read it, and fill the empty fields for review
 - Save, with every API error mapped back to the field it belongs to
 - Drafts per page, so nothing typed is lost if the panel closes
 
-Not built yet: reading fields off the page (Resdex, Naukri, LinkedIn, GitHub). Until then the
-recruiter fills the form from the CV and by hand, and the source is picked from the URL.
+Not built yet: reading Naukri public profiles, LinkedIn and GitHub pages. There the recruiter fills
+the form from the CV and by hand.
 
 ## Run it
 
@@ -41,14 +42,20 @@ The host permission in the manifest follows `VITE_API_BASE`.
 npm test
 ```
 
-Unit tests for validation, the CV normaliser, error mapping and the API client.
+Unit tests for validation, the CV normaliser, the Resdex reading rules, error mapping and the API
+client.
 
 ```bash
 npm run e2e
 ```
 
 Loads the built extension in Chromium and walks the whole flow against a local stand-in for the
-API (`e2e/run.cjs`). Needs Playwright and its Chromium available to Node.
+API (`e2e/run.cjs`). It also serves the two pages in `tests/fixtures/resdex` at the real Resdex
+address and reads them through the panel. Needs Playwright and its Chromium available to Node.
+
+`tests/fixtures/resdex` holds copies of real Resdex profile pages with Resdex's markup kept and every
+personal detail replaced with fake values. When Resdex changes its layout, save a fresh profile page,
+replace the personal data the same way, and never commit a real candidate's page.
 
 ## Layout
 
@@ -57,6 +64,7 @@ API (`e2e/run.cjs`). Needs Playwright and its Chromium available to Node.
 | `src/shared/fields.ts` | The form schema: every field, list and limit from the API document. Change a rule here only. |
 | `src/shared/validate.ts` | Client copy of the capture rules. Builds the `captured` object. |
 | `src/shared/normalize.ts` | Turns the AI's CV reading into form values. Drops and reports anything the capture API would reject. |
+| `src/shared/pageread/` | Reads a Resdex profile: copies strings out of the page, then turns them into form values through the same checks as a CV. |
 | `src/shared/api.ts` | The five API calls and the response envelope. |
 | `src/shared/errors.ts` | Maps 400 responses onto fields. |
 | `src/shared/storage.ts` | Token and drafts in `chrome.storage.local`. |
@@ -73,8 +81,37 @@ API (`e2e/run.cjs`). Needs Playwright and its Chromium available to Node.
   (`B.Tech` to `B.Tech / B.E.`, `MBA` to `MBA / PGDM`, `CMA` to `ICWA (CMA)`).
 - **The CV never fills the email.** The API leaves it out on purpose. If an email is found in the
   CV text it is offered under the field and the recruiter chooses to use it.
+- **Page reading stays inside the candidate's profile.** A Resdex page also shows the recruiter's
+  own name, email and phone and a list of other candidates. The reader only looks inside
+  `main#cv-main-content` and anchors on what Resdex shows to people (icon titles, headings, labels),
+  not its generated class names, which change with each Resdex release.
+- **Page values are never guessed either.** A past employer is not used as the current company,
+  `₹ 0` is not used as a salary, a combined degree like `B.B.A. / B.M.S.` stays empty, and Resdex's
+  own UG/PG tag is ignored (it marks MBA as UG). Notice buckets map to the most days they allow
+  (`15 Days or less` is 15). Category and marital status are never read.
+- **Reading a page needs the recruiter's permission once.** Resdex is an optional host permission,
+  asked for the first time **Read this page** is clicked. The page HTML stays in the panel; only the
+  checked form values are sent on save.
 - **When fixed pay is filled, `currentCTC` is not sent.** The API adds fixed and variable itself.
 - **Conditional fields are only sent when they apply.** Last working day needs serving notice.
   Offer details need offer in hand.
 - **PDF limit is 6.5 MB, not 7.** Base64 adds a third and the request is capped at 10 MB.
 - **Drafts do not keep the PDF.** A restored draft asks for the CV again.
+
+## Page reading (Naukri and Resdex)
+
+- **Hosts.** The extension may read `*.naukri.com` and `*.resdex.com` pages only after the recruiter allows it once. These are optional permissions. On naukri.com hosts other than `resdex.*`, a page is readable only when its path contains `resdex` or `recruit`.
+- **Reading on open.** If reading is already allowed, the panel reads a profile once when it opens and fills only empty fields. "Read again" reads it again. On a page that is not a profile, the automatic read says nothing; a click shows what the panel saw.
+- **Frames and readers.** Every frame of the tab is captured, and the frame holding the profile is picked. Two readers run on it:
+  - the structure reader (`pageread/resdex.ts`) reads `main#cv-main-content`;
+  - the text reader (`pageread/text.ts`) reads that container's visible text.
+  The structure reader wins on every field it gives; the text reader only fills the gaps.
+- **What the text reader sees.** Where the container exists, only its text is read. The rest of the page holds the recruiter's header and other candidates.
+- **Notes.** Things to confirm on the call (phone not revealed, CTC split, serving notice, hidden locations) show as notes. They are not guessed into fields.
+- **The CV is the primary source.** A CV is scanned as soon as it is attached, by hand or from Resdex. Its values replace values read from the page, never typed ones. Each replaced page value is listed with "Use page value" to put it back. If the name or date of birth differs, the panel warns that the CV may be another person's. Email is still never filled from the CV; it stays a suggestion.
+- **The attached CV on Resdex.** Resdex shows the CV as text inside a same-origin `<iframe id="cv-iframe" srcdoc=…>`, not as a file. The panel reads that text from the profile frame, so nothing is requested from Naukri. It puts the text into a plain text PDF (`textpdf.ts`), because the Uhire API reads PDF CVs only, then scans it like any CV. That PDF is also what gets saved as the candidate's CV. The frame is lazy loaded, so after an automatic read the panel looks again 4 times, 1.5 s apart, then asks the recruiter to scroll to the CV and click "Get attached CV".
+- **Single page app safety.** Resdex swaps candidates without reloading the page. A read is only used once two copies taken 0.6 s apart match. A read that still shows the previous page's candidate is retried and then refused. A read of someone other than the person already in the form is never merged in; the recruiter can start a new capture for them instead (`identity.ts`).
+- **Word CVs.** `.doc` and `.docx` files are recognised, but the Uhire API reads and stores PDFs only, so the recruiter is asked to save the file as PDF. Accepting Word files needs the API to accept them (see below).
+- **Alt email removed.** The form no longer has it, and no reader fills it.
+- **Markdown.** "Download as Markdown" exports the form, the notes and the values that were not used.
+- **Not wired yet.** The GitHub and generic readers (`pageread/github.ts`, `generic.ts`) are tested but not used in the panel. Using them needs a decision on extra host permissions.

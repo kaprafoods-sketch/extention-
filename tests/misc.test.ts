@@ -39,12 +39,38 @@ describe("capture error mapping (5.5)", () => {
 describe("platform", () => {
   it("detects the source from the URL", () => {
     expect(detectPlatform("https://resdex.naukri.com/v3/preview?id=1")).toBe("resdex");
-    expect(detectPlatform("https://www.naukri.com/mnjuser/profile")).toBe("naukri");
+    expect(detectPlatform("https://www.naukri.com/mnjuser/profile")).toBe("naukri-public");
     expect(detectPlatform("https://in.linkedin.com/in/rahul")).toBe("linkedin");
     expect(detectPlatform("https://github.com/torvalds")).toBe("github");
     expect(detectPlatform("https://notlinkedin.com/in/x")).toBe("other");
     expect(detectPlatform("chrome://newtab")).toBe("other");
     expect(detectPlatform(undefined)).toBe("other");
+  });
+  it("tells Resdex, Naukri public profiles and the rest of Naukri apart", () => {
+    expect(detectPlatform("https://resdex.naukri.com/v3/search")).toBe("resdex");
+    expect(detectPlatform("https://www.naukri.com/resdex/preview?x=1")).toBe("resdex");
+    expect(detectPlatform("https://www.naukri.com/recruit/login")).toBe("resdex");
+    expect(detectPlatform("https://recruit.resdex.com/profile/1")).toBe("resdex");
+    expect(detectPlatform("https://resdex.com/")).toBe("resdex");
+    expect(detectPlatform("https://www.naukri.com/mnjuser/homepage")).toBe("naukri-public");
+    expect(detectPlatform("https://www.naukri.com/profile/ananya-k")).toBe("naukri-public");
+    expect(detectPlatform("https://www.naukri.com/data-analyst-jobs")).toBe("naukri");
+    expect(detectPlatform("https://notnaukri.com/mnjuser")).toBe("other");
+    expect(detectPlatform("https://notresdex.com/x")).toBe("other");
+  });
+  it("only counts github.com/<user> as a GitHub profile", () => {
+    expect(detectPlatform("https://github.com/fake-dev-42/")).toBe("github");
+    expect(detectPlatform("https://github.com/fake-dev-42?tab=repositories")).toBe("github");
+    expect(detectPlatform("https://www.github.com/fakedev")).toBe("github");
+    expect(detectPlatform("https://github.com/fake-dev-42/some-repo")).toBe("other");
+    expect(detectPlatform("https://github.com/")).toBe("other");
+    for (const p of ["orgs", "settings", "notifications", "explore", "marketplace", "pulls", "issues", "search",
+      "new", "about", "features", "topics", "trending", "sponsors", "login", "join", "dashboard", "Settings"]) {
+      expect(detectPlatform(`https://github.com/${p}`), p).toBe("other");
+    }
+    expect(detectPlatform("https://github.com/favicon.ico")).toBe("other");
+    expect(detectPlatform("https://gist.github.com/fakedev")).toBe("other");
+    expect(detectPlatform("https://fakedev.github.io/")).toBe("other");
   });
   it("ignores the fragment for drafts", () => {
     expect(urlKey("https://a.com/p?x=1#top")).toBe("https://a.com/p?x=1");
@@ -106,5 +132,17 @@ describe("api client", () => {
     expect(await api.me("t")).toMatchObject({ ok: false, status: 504, message: "Something went wrong, try again" });
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
     expect(await api.me("t")).toMatchObject({ ok: false, status: 0, unpaired: false });
+  });
+});
+
+describe("Word CVs", () => {
+  it("are recognised by name or type and get a clear message instead of 'not a PDF'", async () => {
+    const { isWordFile, readPdf, WORD_CV_MESSAGE } = await import("../src/shared/pdf");
+    expect(isWordFile("Ananya_CV.docx", "")).toBe(true);
+    expect(isWordFile("cv.DOC", "")).toBe(true);
+    expect(isWordFile("cv", "application/msword")).toBe(true);
+    expect(isWordFile("cv.pdf", "application/pdf")).toBe(false);
+    const file = new File([new Uint8Array(2000)], "Ananya_CV.docx");
+    expect(await readPdf(file)).toEqual({ error: WORD_CV_MESSAGE });
   });
 });

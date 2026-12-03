@@ -1,9 +1,14 @@
-/** The capture screen: CV attach, the form, duplicate check and saving. */
+/** The capture screen: page reading, CV attach, the form, duplicate check and saving. */
 import { api, type CaptureBody } from "../shared/api";
 import { BODY_MAX_BYTES, EMAIL_CHECK_DEBOUNCE_MS, PORTAL_BASE } from "../shared/config";
 import { fieldsForMessage, mapErrorList } from "../shared/errors";
 import { PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
 import { mergeIntoEmpty, normalizeParsedCv, type Dropped, type ParsedCv } from "../shared/normalize";
+import { applyCvPrimary, restoreReplaced, type Conflict } from "../shared/conflicts";
+import { candidateIdentity, sameCandidate, type Identity } from "../shared/identity";
+import { textToPdf } from "../shared/textpdf";
+import { profileToMarkdown } from "../shared/export/markdown";
+import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
 import { readPdf, type PdfFile } from "../shared/pdf";
 import { detectPlatform, shortUrl, urlKey } from "../shared/platform";
 import { deleteDraft, getDraft, saveDraft, type FieldSource } from "../shared/storage";
@@ -22,6 +27,7 @@ type Exists = { path?: string } | null;
 export class CaptureView {
   private profileUrl = "";
   private tabUrl = "";
+  private tabId: number | undefined;
   private platform: Platform = "other";
   private sources: Record<string, FieldSource> = {};
   private pdf: PdfFile | null = null;
@@ -32,19 +38,32 @@ export class CaptureView {
   private emailTimer = 0;
   private emailCheck: AbortController | null = null;
   private disposed = false;
+  /** Who this form is about, from its first page read. A read of someone else is never merged in. */
+  private formIdentity: Identity | null = null;
+  /** The last candidate read on any page, to spot a single page app still showing the previous one. */
+  private lastRead: { key: string; who: Identity | null } | null = null;
+  /** Bumped on every page change, so a slow retry for an old page stops. */
+  private readGen = 0;
+  /** Page the panel last read by itself, so it reads each page once without a click. */
+  private autoReadKey = "";
+  private pageNotesList: string[] = [];
+  private pageDropped: Dropped[] = [];
 
   private form = new FormView((key) => this.onFieldInput(key));
   private platformSelect = h("select", { class: "platform", "aria-label": "Source", onchange: () => this.onPlatformChange() },
     ...PLATFORMS.map((p) => h("option", { value: p }, PLATFORM_LABEL[p])));
   private pageLabel = h("span", { class: "page-url" });
   private movedBar = h("div", { class: "notice warn", hidden: true });
+  private pageBox = h("div", { class: "page-read" });
+  private pageNotes = h("div", { class: "page-notes" });
   private cvBox = h("div", { class: "cv" });
   private cvNotes = h("div", { class: "cv-notes" });
   private topError = h("div", { class: "notice bad", role: "alert", hidden: true });
   private saveBtn = h("button", { type: "button", class: "btn primary", onclick: () => void this.save() }, "Save to Uhire");
   private footNote = h("div", { class: "foot-note" });
+  private mdBtn = h("button", { type: "button", class: "btn link", onclick: () => this.downloadMarkdown() }, "Download as Markdown");
   private body = h("div", { class: "capture" });
-  private fileInput = h("input", { type: "file", accept: "application/pdf,.pdf", hidden: true, onchange: () => {
+  private fileInput = h("input", { type: "file", accept: "application/pdf,.pdf,.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document", hidden: true, onchange: () => {
     const f = this.fileInput.files?.[0];
     this.fileInput.value = "";
     if (f) void this.attach(f);
@@ -80,11 +99,34 @@ export class CaptureView {
     this.body.replaceChildren(
       h("div", { class: "source-row" }, h("label", { class: "sr" }, "Source"), this.platformSelect, this.pageLabel),
       this.movedBar,
+      this.pageBox, this.pageNotes,
       this.cvBox, this.cvNotes, this.fileInput,
       this.form.el,
-      h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote),
+      h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote, this.mdBtn),
     );
     this.renderCv();
+    this.renderPageBox();
+  }
+
+  /** "Read this page" for pages the panel knows how to read (Resdex profiles). */
+  private pageMsg: { text: string; bad?: boolean; details?: string[] } | undefined;
+
+  private renderPageBox(message?: { text: string; bad?: boolean; details?: string[] }, working?: string): void {
+    if (!working) this.pageMsg = message;
+    const readable = !!readableOrigin(this.profileUrl);
+    this.pageBox.hidden = !readable;
+    if (!readable) return clear(this.pageBox);
+    fill(this.pageBox,
+      h("div", { class: "page-actions" },
+        h("button", { type: "button", class: "btn secondary small", disabled: !!working || this.busy, onclick: () => this.readPage() },
+          working === "page" ? "Reading page…"
+            : urlKey(this.tabUrl) !== urlKey(this.profileUrl) ? "Capture this page"
+            : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page"),
+        this.pdf ? null : h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getCv() },
+          working === "cv" ? "Getting CV…" : "Get attached CV")),
+      message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null,
+      message?.details?.length ? h("details", { class: "diag" }, h("summary", {}, "What the panel saw"),
+        h("ul", {}, ...message.details.map((d) => h("li", {}, d)))) : null);
   }
 
   private renderCv(message?: { text: string; bad?: boolean }, working?: string): void {
@@ -121,17 +163,20 @@ export class CaptureView {
       const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
       if (this.disposed) return;
       this.tabUrl = tab?.url ?? "";
+      this.tabId = tab?.id;
       this.onTabChanged();
     };
     const onActivated: Parameters<typeof chrome.tabs.onActivated.addListener>[0] = (info) => { if (info.windowId === win.id) void read(); };
     const onUpdated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] = (_id, change, tab) => {
       if (change.url && tab.active && tab.windowId === win.id) void read();
+      else if (change.status === "complete" && tab.active && tab.windowId === win.id && urlKey(tab.url) === urlKey(this.profileUrl)) void this.autoRead();
     };
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);
     this.tabListeners.push(() => chrome.tabs.onActivated.removeListener(onActivated), () => chrome.tabs.onUpdated.removeListener(onUpdated));
     const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
     this.tabUrl = tab?.url ?? "";
+    this.tabId = tab?.id;
   }
 
   private isDirty(): boolean {
@@ -140,10 +185,20 @@ export class CaptureView {
   }
 
   /** The recruiter moved to another page. Never throw away typed work without asking. */
+  /** True when the recruiter typed into this form (page and CV values can always be read again). */
+  private hasTyped(): boolean {
+    return this.isDirty() && Object.values(this.sources).includes("typed");
+  }
+
+  /**
+   * The recruiter moved to another page. The form moves with them, and the old form stays as a
+   * draft for its page. Only when they typed something does the panel ask first.
+   */
   private onTabChanged(): void {
-    if (urlKey(this.tabUrl) === urlKey(this.profileUrl)) { this.movedBar.hidden = true; return; }
+    if (urlKey(this.tabUrl) === urlKey(this.profileUrl)) { this.movedBar.hidden = true; this.renderPageBox(this.pageMsg); return; }
     if (this.busy) return;
-    if (!this.isDirty()) { void this.loadPage(this.tabUrl); return; }
+    if (!this.hasTyped()) { void this.loadPage(this.tabUrl); return; }
+    this.renderPageBox(this.pageMsg);
     this.movedBar.replaceChildren(
       h("span", {}, `This form is for ${shortUrl(this.profileUrl)}. You are now on a different page.`),
       h("button", { type: "button", class: "btn link", onclick: () => void this.loadPage(this.tabUrl) }, "Start a capture for this page"));
@@ -160,6 +215,7 @@ export class CaptureView {
     this.movedBar.hidden = true;
     this.topError.hidden = true;
     clear(this.cvNotes);
+    clear(this.pageNotes);
     clear(this.form.slot("email"));
 
     const draft = url ? await getDraft(urlKey(url)) : null;
@@ -172,8 +228,27 @@ export class CaptureView {
     this.pageLabel.textContent = shortUrl(url);
     this.pageLabel.title = url;
     this.renderCv(draft?.hadCv ? { text: "Draft restored. Attach the CV again, it is not kept in drafts." } : undefined);
+    this.pageNotesList = [];
+    this.pageDropped = [];
+    this.formIdentity = null;
+    this.readGen++;
+    this.renderPageBox();
     this.refreshSave();
     this.scheduleEmailCheck(0);
+    void this.autoRead();
+  }
+
+  /**
+   * Reads a readable page once without a click, but only where the recruiter already allowed
+   * reading (Chrome only asks inside a click). Fills empty fields only, like every source.
+   */
+  private async autoRead(): Promise<void> {
+    const origin = readableOrigin(this.profileUrl);
+    const key = urlKey(this.profileUrl);
+    if (!origin || this.busy || this.autoReadKey === key) return;
+    const allowed = await chrome.permissions.contains({ origins: [origin] }).catch(() => false);
+    if (!allowed || this.disposed || urlKey(this.profileUrl) !== key) return;
+    await this.readPageNow(true);
   }
 
   // ---- drafts ---------------------------------------------------------------------------
@@ -260,6 +335,225 @@ export class CaptureView {
       this.exists?.path ? this.portalLink(this.exists.path, "Open in Uhire") : null);
   }
 
+  // ---- reading the page ----------------------------------------------------------------
+
+  /**
+   * Starts inside the click on purpose: Chrome only shows its permission prompt during a click.
+   * Once allowed, the request resolves straight away without a prompt.
+   */
+  private readPage(): void {
+    // The tab is on another page than this form: capture that page (this form stays as a draft).
+    const moved = urlKey(this.tabUrl) !== urlKey(this.profileUrl);
+    const origin = readableOrigin(moved ? this.tabUrl : this.profileUrl);
+    if (this.busy) return;
+    if (!origin) { if (moved) void this.loadPage(this.tabUrl); return; }
+    chrome.permissions.request({ origins: [origin] }).then(
+      async (granted) => {
+        if (!granted) return this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages. Click Read this page again and choose Allow.", bad: true });
+        if (moved) { this.autoReadKey = ""; await this.loadPage(this.tabUrl); return; } // loadPage reads it
+        await this.readPageNow(false);
+      },
+      () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
+  }
+
+  /** Copies every frame of the tab (Resdex can show the profile inside a frame). */
+  private async captureFrames(tabId: number): Promise<FrameCapture[]> {
+    const run = async (allFrames: boolean) => {
+      const results = await chrome.scripting.executeScript({ target: { tabId, allFrames }, func: captureFrame });
+      return results
+        .filter((r) => r.result && typeof (r.result as { html?: unknown }).html === "string")
+        .map((r) => ({ frameId: r.frameId, ...(r.result as Omit<FrameCapture, "frameId">) }));
+    };
+    // One frame Chrome will not enter (another site's frame) fails the whole all-frames call.
+    try { return await run(true); } catch { return await run(false).catch(() => []); }
+  }
+
+  /**
+   * Captures until the page stops changing: Resdex swaps candidates without reloading, so a read
+   * taken mid-swap could mix two people. Gives up after a few tries and uses the last copy.
+   */
+  private async captureSettled(tabId: number, gen: number): Promise<FrameCapture[]> {
+    const key = (fs: FrameCapture[]) => fs.map((f) => f.text).join("\u0000");
+    let frames = await this.captureFrames(tabId);
+    for (let i = 0; i < 4 && gen === this.readGen; i++) {
+      await sleep(SETTLE_MS);
+      const again = await this.captureFrames(tabId);
+      const same = key(again) === key(frames);
+      frames = again;
+      if (same) break;
+    }
+    return frames;
+  }
+
+  /** `auto`: started by the panel itself, so a page that is not a profile stays quiet. */
+  private async readPageNow(auto: boolean): Promise<void> {
+    const forUrl = this.profileUrl;
+    const tabId = this.tabId;
+    const gen = this.readGen;
+    // Never read one page into a form that belongs to another.
+    if (tabId === undefined || urlKey(this.tabUrl) !== urlKey(forUrl)) {
+      if (!auto && tabId !== undefined) void this.loadPage(this.tabUrl);
+      return;
+    }
+    this.renderPageBox(undefined, "page");
+    // Copies the page as it is on screen. Nothing runs in the page beyond this, and the HTML
+    // never leaves the panel: only the checked form values are sent when the recruiter saves.
+    let read: ReturnType<typeof readProfileFrames> | null = null;
+    for (let attempt = 0; attempt < (auto ? 3 : 1); attempt++) {
+      if (attempt) await sleep(STALE_RETRY_MS);
+      const frames = await this.captureSettled(tabId, gen);
+      if (this.disposed || gen !== this.readGen || urlKey(this.profileUrl) !== urlKey(forUrl)) return;
+      const top = frames.find((f) => f.frameId === 0) ?? frames[0];
+      if (!top) return this.renderPageBox(auto ? undefined : { text: "Could not read this page. Reload it and try again.", bad: true });
+      if (urlKey(top.url) !== urlKey(forUrl)) return this.renderPageBox(auto ? undefined : { text: "The tab moved to another page while reading. Try again.", bad: true });
+      read = readProfileFrames(frames, new Date());
+      if (!read.ok) break;
+      // The address changed but the page may still show the previous candidate: wait for it.
+      const who = candidateIdentity(read.values);
+      const stale = this.lastRead && this.lastRead.key !== urlKey(forUrl) && who && sameCandidate(who, this.lastRead.who);
+      if (!stale) break;
+      if (attempt === (auto ? 2 : 0)) {
+        return this.renderPageBox({ text: "This page still shows the previous candidate. Click Read again once the new profile has loaded.", bad: true });
+      }
+    }
+    if (!read) return;
+    if (!read.ok) return this.renderPageBox(auto ? undefined : { text: read.message, bad: true, details: read.diagnostics });
+
+    const who = candidateIdentity(read.values);
+    if (!sameCandidate(this.formIdentity, who)) return this.showOtherCandidate(who);
+    this.formIdentity ??= who;
+    this.lastRead = { key: urlKey(forUrl), who };
+    this.autoReadKey = urlKey(forUrl);
+
+    const values = this.form.getValues();
+    const filled = mergeIntoEmpty(values, read.values);
+    for (const key of filled) this.sources[key] = "page";
+    this.form.setValues(values);
+    this.form.setSources(this.sources);
+    this.form.clearErrors(filled);
+    this.topError.hidden = true;
+    const shown = filled.filter((k) => k !== "resumeText").length;
+    this.renderPageBox({ text: shown
+      ? `Filled ${shown} field${shown === 1 ? "" : "s"} from this page. Check them before saving.`
+      : "Nothing new to fill from this page." });
+    this.pageNotesList = read.notes;
+    this.pageDropped = read.dropped;
+    this.renderDropped(this.pageNotes, read.dropped, "this page", read.notes);
+    if (filled.includes("email")) {
+      this.exists = null;
+      clear(this.form.slot("email"));
+      this.refreshSave();
+      this.scheduleEmailCheck(0);
+    }
+    this.scheduleDraft();
+
+    // The attached CV is the primary source. Resdex lazy loads it, so if it is not there yet,
+    // look again a few times while the recruiter stays on this candidate.
+    if (this.pdf) return;
+    if (read.cvText) return this.useResdexCv(read.cvText, read.values);
+    if (auto) void this.waitForCv(tabId, gen);
+  }
+
+  private async waitForCv(tabId: number, gen: number): Promise<void> {
+    for (let i = 0; i < CV_RETRIES; i++) {
+      await sleep(CV_RETRY_MS);
+      if (this.disposed || gen !== this.readGen || this.pdf || this.busy) return;
+      if (await this.cvFromPage(tabId, gen, true)) return;
+    }
+    if (gen === this.readGen && !this.pdf) {
+      this.renderCv({ text: "The attached CV has not loaded on Resdex yet. Scroll down to the CV there, then click Get attached CV." });
+    }
+  }
+
+  /** Reads the CV text from the page now. True when a CV was found and attached. */
+  private async cvFromPage(tabId: number, gen: number, quiet: boolean): Promise<boolean> {
+    const frames = await this.captureFrames(tabId);
+    if (this.disposed || gen !== this.readGen) return false;
+    const read = readProfileFrames(frames, new Date());
+    if (!read.ok || !read.cvText) {
+      if (!quiet) this.renderPageBox({ text: "The attached CV has not loaded on Resdex yet. Scroll down to the CV there, then try again.", bad: true });
+      return false;
+    }
+    if (!sameCandidate(this.formIdentity, candidateIdentity(read.values))) {
+      if (!quiet) this.showOtherCandidate(candidateIdentity(read.values));
+      return false;
+    }
+    await this.useResdexCv(read.cvText, read.values);
+    return true;
+  }
+
+  /** "Get attached CV": Chrome only asks for permission inside the click, so it starts here. */
+  private getCv(): void {
+    const origin = readableOrigin(this.profileUrl);
+    const tabId = this.tabId;
+    if (!origin || this.busy || tabId === undefined) return;
+    if (urlKey(this.tabUrl) !== urlKey(this.profileUrl)) return this.readPage();
+    const gen = this.readGen;
+    chrome.permissions.request({ origins: [origin] }).then(
+      async (granted) => {
+        if (!granted) return this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true });
+        this.renderPageBox(undefined, "cv");
+        if (!(await this.cvFromPage(tabId, gen, false))) return;
+        this.renderPageBox(this.pageMsg);
+      },
+      () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
+  }
+
+  /**
+   * Resdex shows the attached CV as text, not a file, and Uhire reads PDF CVs only: the text goes
+   * into a plain PDF, which is then attached and read like any CV. Nothing is fetched from Naukri.
+   */
+  private async useResdexCv(cvText: string, pageValues: FormValues): Promise<void> {
+    const name = [pageValues.firstName, pageValues.lastName].map((v) => String(v ?? "").trim()).filter(Boolean).join(" ");
+    const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "candidate";
+    const pdf = textToPdf(cvText, name ? `${name} CV` : "CV");
+    await this.attach(new File([pdf], `${slug}-resdex-cv.pdf`, { type: "application/pdf" }));
+  }
+
+  /** This page shows someone other than the candidate in this form. */
+  private showOtherCandidate(who: Identity | null): void {
+    const name = who?.name ? ` (${who.name.replace(/\b\w/g, (c) => c.toUpperCase())})` : "";
+    fill(this.pageBox,
+      h("div", { class: "error", role: "alert" }, `This page now shows a different candidate${name} from the one in this form. Nothing was filled.`),
+      h("button", { type: "button", class: "btn secondary small", onclick: () => void this.startOver() }, "Start a new capture for this candidate"));
+  }
+
+  /** Clears this page's form (and its draft) so the candidate now on screen can be captured. */
+  private async startOver(): Promise<void> {
+    if (this.busy) return;
+    this.form.setValues(emptyValues());
+    this.sources = {};
+    this.pdf = null;
+    this.parsed = null;
+    await deleteDraft(urlKey(this.profileUrl));
+    this.autoReadKey = "";
+    await this.loadPage(this.profileUrl);
+  }
+
+  private downloadMarkdown(): void {
+    const { filename, markdown } = profileToMarkdown({
+      values: this.form.getValues(), platform: this.platform, profileUrl: this.profileUrl,
+      notes: this.pageNotesList,
+      dropped: this.pageDropped.map((d) => ({ label: d.label, value: d.value, reason: d.reason })),
+    });
+    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+    const a = h("a", { href: url, download: filename, hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /** Values a source offered that the form could not take, so the recruiter can fill them by hand. */
+  private renderDropped(box: HTMLElement, dropped: Dropped[], from: string, notes: string[] = []): void {
+    clear(box);
+    for (const note of notes) box.append(h("div", { class: "notice warn" }, note));
+    if (!dropped.length) return;
+    box.append(h("details", { class: "notice warn" },
+      h("summary", {}, `${dropped.length} value${dropped.length === 1 ? "" : "s"} from ${from} not used. Fill by hand if needed.`),
+      h("ul", {}, ...dropped.map((d) => h("li", {}, h("strong", {}, `${d.label}: `), `"${d.value}" (${d.reason})`)))));
+  }
+
   // ---- CV (API 4) -----------------------------------------------------------------------
 
   private async attach(file: File): Promise<void> {
@@ -269,7 +563,10 @@ export class CaptureView {
     this.parsed = null;
     clear(this.cvNotes);
     this.renderCv();
+    this.renderPageBox(this.pageMsg);
     this.scheduleDraft();
+    // The CV is the primary source, so it is read as soon as it is attached.
+    await this.parse();
   }
 
   private removePdf(): void {
@@ -277,42 +574,80 @@ export class CaptureView {
     this.parsed = null;
     clear(this.cvNotes);
     this.renderCv();
+    this.renderPageBox(this.pageMsg);
     this.scheduleDraft();
   }
 
   private async parse(): Promise<void> {
     if (!this.pdf) return;
+    const pdf = this.pdf;
+    const forUrl = urlKey(this.profileUrl);
     this.renderCv(undefined, "Reading CV…");
-    const res = await api.parseCv(this.token, this.pdf.base64, this.pdf.name);
-    if (this.disposed) return;
+    const res = await api.parseCv(this.token, pdf.base64, pdf.name);
+    // The recruiter may have moved to another candidate while the CV was read: drop the result.
+    if (this.disposed || this.pdf !== pdf || urlKey(this.profileUrl) !== forUrl) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
       return this.renderCv({ text: res.message, bad: true });
     }
     this.parsed = res.data.parsed ?? {};
     const { values: incoming, dropped, emailSuggestion } = normalizeParsedCv(this.parsed);
-    const values = this.form.getValues();
-    const filled = mergeIntoEmpty(values, incoming);
-    for (const key of filled) this.sources[key] = "cv";
-    this.form.setValues(values);
+    const applied = applyCvPrimary(this.form.getValues(), incoming, this.sources);
+    this.sources = applied.sources;
+    this.form.setValues(applied.values);
     this.form.setSources(this.sources);
-    this.form.clearErrors(filled);
+    const changed = [...applied.filled, ...applied.replaced.map((c) => c.key)];
+    this.form.clearErrors(changed);
     this.topError.hidden = true;
-    const shown = filled.filter((k) => k !== "resumeText").length;
-    this.renderCv({ text: shown
-      ? `Filled ${shown} field${shown === 1 ? "" : "s"} from the CV. Check them before saving.`
-      : "Nothing new to fill from this CV." });
+    const shown = applied.filled.filter((k) => k !== "resumeText").length;
+    const parts = [
+      shown ? `Filled ${shown} field${shown === 1 ? "" : "s"} from the CV.` : "",
+      applied.replaced.length ? `The CV replaced ${applied.replaced.length} value${applied.replaced.length === 1 ? "" : "s"} read from the page.` : "",
+    ].filter(Boolean);
+    this.renderCv({ text: parts.length ? `${parts.join(" ")} Check them before saving.` : "Nothing new to fill from this CV." });
     this.renderCvNotes(dropped, emailSuggestion);
+    this.renderReplaced(applied.replaced);
+    // A note asking for the phone no longer applies once the CV gave one.
+    if (String(applied.values.primaryMobile ?? "").trim()) {
+      const notes = this.pageNotesList.filter((n) => !/^(Phone not revealed|No phone number)/.test(n));
+      if (notes.length !== this.pageNotesList.length) {
+        this.pageNotesList = notes;
+        this.renderDropped(this.pageNotes, this.pageDropped, "this page", notes);
+      }
+    }
     this.scheduleDraft();
   }
 
-  private renderCvNotes(dropped: Dropped[], emailSuggestion: string | null): void {
-    clear(this.cvNotes);
-    if (dropped.length) {
-      this.cvNotes.append(h("details", { class: "notice warn" },
-        h("summary", {}, `${dropped.length} value${dropped.length === 1 ? "" : "s"} from the CV not used. Fill by hand if needed.`),
-        h("ul", {}, ...dropped.map((d) => h("li", {}, h("strong", {}, `${d.label}: `), `"${d.value}" (${d.reason})`)))));
+  /** Page values the CV replaced (the CV is the primary source). The recruiter can put each one back. */
+  private renderReplaced(replaced: Conflict[]): void {
+    if (!replaced.length) return;
+    const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v));
+    const list = h("ul", { class: "conflicts" });
+    for (const c of replaced) {
+      const row = h("li", {});
+      const usePage = () => {
+        const res = restoreReplaced(this.form.getValues(), this.sources, c);
+        if (!res.applied) return fill(row, h("span", { class: "muted" }, `${c.label}: changed since, left as it is.`));
+        this.form.setValue(c.key, res.values[c.key]!);
+        this.sources = res.sources;
+        this.form.setSources(this.sources);
+        this.scheduleDraft();
+        fill(row, h("span", { class: "muted" }, `${c.label}: page value put back.`));
+      };
+      fill(row, h("strong", {}, `${c.label}: `), `now "${show(c.incoming)}" from the CV, the page said "${show(c.current)}" `,
+        h("button", { type: "button", class: "btn link", onclick: usePage }, "Use page value"));
+      list.append(row);
     }
+    // A different name or date of birth usually means the CV is someone else's.
+    const identity = replaced.filter((c) => ["firstName", "lastName", "dob"].includes(c.key)).map((c) => c.label.toLowerCase());
+    if (identity.length) this.cvNotes.append(h("div", { class: "notice bad", role: "alert" },
+      `The CV and the page give a different ${identity.join(" and ")}. Check this is the right candidate's CV before saving.`));
+    this.cvNotes.append(h("details", { class: "notice warn conflict-box", open: true },
+      h("summary", {}, `The CV and the page disagree on ${replaced.length} field${replaced.length === 1 ? "" : "s"}. The CV was used.`), list));
+  }
+
+  private renderCvNotes(dropped: Dropped[], emailSuggestion: string | null): void {
+    this.renderDropped(this.cvNotes, dropped, "the CV");
     const current = String(this.form.getValues().email ?? "").trim().toLowerCase();
     if (emailSuggestion && emailSuggestion !== current) {
       const slot = this.form.slot("email");
@@ -416,6 +751,12 @@ export class CaptureView {
     this.form.setValues(emptyValues());
   }
 }
+
+const SETTLE_MS = 600;
+const STALE_RETRY_MS = 1500;
+const CV_RETRIES = 4;
+const CV_RETRY_MS = 1500;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function openPortal(path: string): void {
   // Only ever open a path on the Uhire portal, whatever the server sends back.
