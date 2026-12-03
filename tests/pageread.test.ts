@@ -3,8 +3,9 @@ import { emptyValues } from "../src/shared/fields";
 import { mergeIntoEmpty, normalizeParsedCv, normalizeValues } from "../src/shared/normalize";
 import { readableOrigin } from "../src/shared/pageread/hosts";
 import {
-  amountLpa, degreeLevel, experienceMonths, interpretResdex, noticeDays, resdexDate, splitEducation, splitName,
-  splitSalary, type ResdexSnapshot,
+  amountLpa, cleanInstitute, degreeLevel, experienceMonths, findIndianMobile, findLastWorkingDay, interpretResdex,
+  lastWorkingDayIso, noticeDays, profileIdFromUrl, resdexDate, splitEducation, splitMode, splitName, splitSalary,
+  type ResdexSnapshot,
 } from "../src/shared/pageread/resdex";
 import { validateForm } from "../src/shared/validate";
 import { NOW } from "./fixtures";
@@ -41,8 +42,8 @@ const PREVIOUS: ResdexSnapshot = {
   details: { "Date of Birth": "9 Sep 1999", "Candidates with career break": "Women returning to work", "Marital status": "Single/unmarried" },
 };
 
-const read = (s: ResdexSnapshot) => {
-  const r = interpretResdex(s);
+const read = (s: ResdexSnapshot, url?: string) => {
+  const r = interpretResdex(s, { url, now: NOW });
   const n = normalizeValues(r.raw, NOW);
   return { values: n.values, dropped: [...r.dropped, ...n.dropped], notes: r.notes };
 };
@@ -97,7 +98,7 @@ describe("interpretResdex on the real page layouts", () => {
   });
 
   it("reports skills Resdex has folded away", () => {
-    expect(read({ ...EMPLOYED, hiddenKeySkills: 3 }).notes[0]).toMatch(/3 key skills behind "\+3 more"/);
+    expect(read({ ...EMPLOYED, hiddenKeySkills: 3 }).notes).toContainEqual(expect.stringMatching(/3 key skills behind "\+3 more"/));
   });
 
   it("does not guess when the current job has no clear company", () => {
@@ -110,7 +111,106 @@ describe("interpretResdex on the real page layouts", () => {
     const { values, dropped } = read({ ...EMPLOYED, phone: "98XXXXXX10" });
     expect(values).not.toHaveProperty("primaryMobile");
     expect(dropped.some((d) => d.key === "primaryMobile")).toBe(true);
-    expect(read({ ...EMPLOYED, phone: "+91 98123 45678" }).values.primaryMobile).toBe("+91 98123 45678");
+    // An Indian mobile keeps its last 10 digits; anything else goes to the form's checks as shown.
+    expect(read({ ...EMPLOYED, phone: "+91 98123 45678" }).values.primaryMobile).toBe("9812345678");
+    expect(read({ ...EMPLOYED, phone: "09812345678" }).values.primaryMobile).toBe("9812345678");
+    expect(read({ ...EMPLOYED, phone: "+44 20 7946 0958" }).values.primaryMobile).toBe("+44 20 7946 0958");
+  });
+
+  it("asks for the phone to be revealed while the button is still there", () => {
+    const hidden = read({ ...EMPLOYED, phoneHidden: true });
+    expect(hidden.values).not.toHaveProperty("primaryMobile");
+    expect(hidden.notes).toContain("Phone not revealed yet. Click View phone number on Resdex, then read again.");
+    // Once revealed, the number wins and no note is shown.
+    const shown = read({ ...EMPLOYED, phone: "9812345678", phoneHidden: false });
+    expect(shown.values.primaryMobile).toBe("9812345678");
+    expect(shown.notes.join(" ")).not.toMatch(/View phone number/);
+  });
+
+  it("never takes the recruiter's own login as the candidate's email", () => {
+    for (const email of ["recruiter@uhire.tech", "someone@uhire.in", "x@UHIRE.COM", "rec@naukri.com", "a.b@mail.infoedge.com"]) {
+      const { values, dropped } = read({ ...EMPLOYED, email });
+      expect(values).not.toHaveProperty("email");
+      expect(dropped).toContainEqual(expect.objectContaining({ key: "email", reason: expect.stringMatching(/recruiter's own login/) }));
+    }
+    expect(read({ ...EMPLOYED, email: "fake.person@uhire-fans.example" }).values.email).toBe("fake.person@uhire-fans.example");
+  });
+
+  it("reads a LinkedIn profile link from the profile", () => {
+    expect(read({ ...EMPLOYED, linkedInUrl: "https://in.linkedin.com/in/fake-person-123?trk=resdex#top" }).values.linkedInUrl)
+      .toBe("https://www.linkedin.com/in/fake-person-123");
+    const bad = read({ ...EMPLOYED, linkedInUrl: "https://www.linkedin.com/company/fake-co" });
+    expect(bad.values).not.toHaveProperty("linkedInUrl");
+    expect(bad.dropped.some((d) => d.key === "linkedInUrl")).toBe(true);
+  });
+
+  it("takes the Naukri profile ID from candidate keys in the address only", () => {
+    const base = "https://resdex.naukri.com/v3/preview";
+    expect(read(EMPLOYED, `${base}?resId=FAKE12345678&sid=999&pFlowId=abc`).values.naukriProfileId).toBe("FAKE12345678");
+    expect(read(EMPLOYED, `${base}?uniqId=fake-uniq-001`).values.naukriProfileId).toBe("fake-uniq-001");
+    // The snapshot's own address is used when none is passed.
+    expect(read({ ...EMPLOYED, url: `${base}?uresid=FAKE000111` }).values.naukriProfileId).toBe("FAKE000111");
+    // Search keys are never a profile ID.
+    expect(read(EMPLOYED, `${base}?sid=12345678&parentSid=87654321&pFlowId=x1`).values).not.toHaveProperty("naukriProfileId");
+    // Too long for the field: dropped and reported, not cut.
+    const long = read(EMPLOYED, `${base}?resId=${"a".repeat(61)}`);
+    expect(long.values).not.toHaveProperty("naukriProfileId");
+    expect(long.dropped).toContainEqual(expect.objectContaining({ key: "naukriProfileId", reason: expect.stringMatching(/60 characters/) }));
+    // Another site's address is not read.
+    expect(read(EMPLOYED, "https://example.com/?resId=FAKE12345678").values).not.toHaveProperty("naukriProfileId");
+  });
+
+  it("reads the study mode from the education line, only on an exact meaning", () => {
+    const { values } = read({ ...EMPLOYED, education: [
+      { title: "MBA,Finance,2021 (Full Time)", institute: "Example Institute of Management - Other" },
+      { title: "B.Com,Accounts,2018 (Correspondence/Distance learning)", institute: "Sample Open University - Others" },
+    ] });
+    expect(values).toMatchObject({
+      pgDegree: "MBA / PGDM", pgSpecialization: "Finance", pgYearOfPassing: "2021", pgMode: "Full-time",
+      pgInstitute: "Example Institute of Management",
+      ugDegree: "B.Com", ugSpecialization: "Accounts", ugYearOfPassing: "2018", ugMode: "Distance",
+      ugInstitute: "Sample Open University",
+    });
+    expect(read({ ...EMPLOYED, education: [{ title: "MBA,Finance,2021", institute: "X" }] }).values).not.toHaveProperty("pgMode");
+  });
+
+  it("turns serving notice into the yes/no and the last working day", () => {
+    const withLwd = read({ ...EMPLOYED, notice: "Serving Notice Period", lastWorkingDay: "15 Jan 2027" });
+    expect(withLwd.values).toMatchObject({ noticePeriodServing: "true", lastWorkingDay: "2027-01-15" });
+    expect(withLwd.values).not.toHaveProperty("noticePeriodDays");
+    expect(withLwd.dropped.some((d) => d.key === "noticePeriodDays")).toBe(false);
+    expect(withLwd.notes.join(" ")).not.toMatch(/last working day/);
+
+    const inNotice = read({ ...EMPLOYED, notice: "Serving notice, LWD 3rd Feb '27" });
+    expect(inNotice.values.lastWorkingDay).toBe("2027-02-03");
+
+    const without = read({ ...EMPLOYED, notice: "Serving Notice Period" });
+    expect(without.values.noticePeriodServing).toBe("true");
+    expect(without.values).not.toHaveProperty("lastWorkingDay");
+    expect(without.notes).toContain("Serving notice, but no last working day is shown. Ask for it on the call.");
+
+    const monthOnly = read({ ...EMPLOYED, notice: "Serving Notice Period", lastWorkingDay: "Jan 2027" });
+    expect(monthOnly.values).not.toHaveProperty("lastWorkingDay");
+    expect(monthOnly.dropped).toContainEqual(expect.objectContaining({ key: "lastWorkingDay", reason: "not a full date" }));
+  });
+
+  it("gives the recruiter notes to confirm on the call", () => {
+    const employed = read(EMPLOYED).notes;
+    expect(employed).toEqual(["Current CTC is Naukri's total. Confirm the fixed and variable split."]);
+
+    const previous = read(PREVIOUS).notes;
+    expect(previous).toContainEqual(expect.stringMatching(/Previous.*between jobs/));
+    expect(previous.join(" ")).not.toMatch(/Current CTC/); // ₹ 0 is not read, so there is nothing to split
+
+    expect(read({ ...EMPLOYED, name: "Priyanka" }).notes).toContainEqual(expect.stringMatching(/single name.*Last name is required/));
+
+    const studying = read({ ...EMPLOYED, education: [{ title: "MBA,Finance,2027", institute: "X" }] });
+    expect(studying.values.pgYearOfPassing).toBe("2027");
+    expect(studying.notes).toContainEqual(expect.stringMatching(/PG year of passing is 2027, .*still be studying/));
+
+    const folded = read({ ...EMPLOYED, rows: [{ label: "Pref. location", text: "Noida, Pune +2 more", parts: [] }] });
+    expect(folded.values.preferredLocations).toEqual(["Noida", "Pune"]);
+    expect(folded.notes).toContainEqual(expect.stringMatching(/2 preferred locations behind "\+2 more"/));
   });
 
   it("keeps one degree per level, the newest", () => {
@@ -165,6 +265,12 @@ describe("Resdex value rules", () => {
     expect(splitName("Mohammed Abdul RAHMAN")).toEqual({ firstName: "Mohammed", middleName: "Abdul", lastName: "Rahman" });
     expect(splitName("McKenzie de Souza")).toEqual({ firstName: "McKenzie", middleName: "De", lastName: "Souza" });
     expect(splitName("Priyanka")).toEqual({ firstName: "Priyanka" });
+    expect(splitName("Dr. ananya kulkarni")).toEqual({ firstName: "Ananya", lastName: "Kulkarni" });
+    expect(splitName("MRS Meera Iyer")).toEqual({ firstName: "Meera", lastName: "Iyer" });
+    expect(splitName("Ms.Priya Nair")).toEqual({ firstName: "Priya", lastName: "Nair" });
+    expect(splitName("Miss Kavya")).toEqual({ firstName: "Kavya" });
+    expect(splitName("Mridul Sen")).toEqual({ firstName: "Mridul", lastName: "Sen" }); // "Mr" inside a name stays
+    expect(splitName("Dr")).toEqual({ firstName: "Dr" });
     expect(splitEducation("MBA,Human resource,2021")).toEqual({ degree: "MBA", specialization: "Human resource", year: "2021" });
     expect(splitEducation("B.Tech/B.E.,Computers")).toEqual({ degree: "B.Tech/B.E.", specialization: "Computers", year: "" });
   });
@@ -176,6 +282,48 @@ describe("Resdex value rules", () => {
     expect(degreeLevel("B.A - Bachelor of Arts")).toEqual({ level: "ug", option: "BA" });
     expect(degreeLevel("B.B.A. / B.M.S.")).toBeNull();
     expect(degreeLevel("Other")).toBeNull();
+  });
+
+  it("revealed mobile numbers in the contact block", () => {
+    expect(findIndianMobile("Call WhatsApp 98123 45678 fake@example.com Verified phone & email")).toBe("9812345678");
+    expect(findIndianMobile("+91-9812345678")).toBe("9812345678");
+    expect(findIndianMobile("+91 98123 45678")).toBe("9812345678");
+    expect(findIndianMobile("09812345678")).toBe("9812345678");
+    expect(findIndianMobile("View phone number Call WhatsApp")).toBeNull();
+    expect(findIndianMobile("98XXXXXX10")).toBeNull();
+    expect(findIndianMobile("5812345678")).toBeNull();     // not a mobile series
+    expect(findIndianMobile("1234598123456789")).toBeNull(); // part of a longer number
+  });
+
+  it("last working day", () => {
+    expect(findLastWorkingDay("Notice Serving notice Last working day 15 Jan 2027 Key skills")).toBe("15 Jan 2027");
+    expect(findLastWorkingDay("LWD: 3rd Feb, 2027")).toBe("3rd Feb, 2027");
+    expect(findLastWorkingDay("Serving notice")).toBe("");
+    expect(lastWorkingDayIso("15 Jan 2027")).toBe("2027-01-15");
+    expect(lastWorkingDayIso("3rd Feb, 2027")).toBe("2027-02-03");
+    expect(lastWorkingDayIso("3 Feb '27")).toBe("2027-02-03");
+    expect(lastWorkingDayIso("31 Feb 2027")).toBeNull();
+    expect(lastWorkingDayIso("Feb 2027")).toBeNull();
+  });
+
+  it("study mode and institute bucket", () => {
+    expect(splitMode("MBA,Finance,2021 (Full Time)")).toEqual({ text: "MBA,Finance,2021", mode: "Full-time" });
+    expect(splitMode("B.Com,Accounts,2018(Part Time)")).toEqual({ text: "B.Com,Accounts,2018", mode: "Part-time" });
+    expect(splitMode("BA,History,2015 (Correspondence/Distance learning)").mode).toBe("Distance");
+    expect(splitMode("BA,History,2015 (Distance)").mode).toBe("Distance");
+    expect(splitMode("B.Tech (Hons),CS,2015")).toEqual({ text: "B.Tech (Hons),CS,2015" });
+    expect(splitMode("MBA,Finance,2021 (Full Time Executive)")).toEqual({ text: "MBA,Finance,2021 (Full Time Executive)" });
+    expect(cleanInstitute("Example University - Other")).toBe("Example University");
+    expect(cleanInstitute("Example University - Others")).toBe("Example University");
+    expect(cleanInstitute("Other Example College")).toBe("Other Example College");
+  });
+
+  it("profile ID from the page address", () => {
+    expect(profileIdFromUrl("https://resdex.naukri.com/v3/preview?resid=FAKE1&sid=2")).toEqual({ id: "FAKE1" });
+    expect(profileIdFromUrl("https://resdex.naukri.com/v3/preview?profileId=fake%20id")).toEqual({ reason: "not a plain ID" });
+    expect(profileIdFromUrl("https://resdex.naukri.com/v3/preview?sid=2&hiringForFlowId=3")).toBeNull();
+    expect(profileIdFromUrl("https://resdex.naukri.com.evil.example/?resId=FAKE1")).toBeNull();
+    expect(profileIdFromUrl("not a url")).toBeNull();
   });
 });
 
