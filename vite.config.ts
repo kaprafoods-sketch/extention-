@@ -2,11 +2,17 @@ import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
+import { READABLE_ORIGINS } from "./src/shared/pageread/hosts.ts";
 
 const pkg = JSON.parse(readFileSync(resolve(import.meta.dirname, "package.json"), "utf8"));
 
-/** Writes manifest.json so the API host permission always matches the build's API base. */
-function manifest(apiBase: string): Plugin {
+/**
+ * Writes manifest.json so the API host permission always matches the build's API base.
+ * Pages the panel can read (Resdex) are optional hosts, asked for when the recruiter first clicks
+ * Read this page. The e2e build grants them up front because a headless browser cannot answer
+ * Chrome's permission prompt.
+ */
+function manifest(apiBase: string, e2e: boolean): Plugin {
   return {
     name: "uhire-manifest",
     generateBundle() {
@@ -16,8 +22,9 @@ function manifest(apiBase: string): Plugin {
         version: pkg.version,
         description: "Save candidates from any profile page into Uhire.",
         minimum_chrome_version: "116",
-        permissions: ["storage", "sidePanel", "tabs"],
-        host_permissions: [`${new URL(apiBase).origin}/*`],
+        permissions: ["storage", "sidePanel", "tabs", "scripting"],
+        host_permissions: [`${new URL(apiBase).origin}/*`, ...(e2e ? READABLE_ORIGINS : [])],
+        optional_host_permissions: [...READABLE_ORIGINS],
         background: { service_worker: "background.js", type: "module" },
         action: { default_title: "Open Uhire Capture" },
         side_panel: { default_path: "src/sidepanel/index.html" },
@@ -33,7 +40,7 @@ export default defineConfig(({ mode }) => {
   const apiBase = env.VITE_API_BASE || "https://api.uhire.in";
   return {
     base: "",
-    plugins: [manifest(apiBase)],
+    plugins: [manifest(apiBase, mode === "e2e")],
     build: {
       outDir: "dist",
       emptyOutDir: true,

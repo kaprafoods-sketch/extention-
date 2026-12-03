@@ -88,6 +88,8 @@ p { margin: 0 0 8px; }
 }
 .dropzone.over, .dropzone:hover { background: var(--primary); }
 .cv { margin-bottom: 8px; }
+.page-read { margin-bottom: 8px; display: grid; justify-items: start; gap: 8px; }
+.page-read > .ok, .page-read > .error { font-size: 12px; }
 .cv-file { border: 1px solid var(--primary); background: var(--wash); padding: 8px; display: grid; gap: 8px; }
 .cv-name { display: flex; justify-content: space-between; gap: 8px; }
 .cv-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

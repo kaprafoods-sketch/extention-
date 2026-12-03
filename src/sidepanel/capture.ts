@@ -1,9 +1,10 @@
-/** The capture screen: CV attach, the form, duplicate check and saving. */
+/** The capture screen: page reading, CV attach, the form, duplicate check and saving. */
 import { api, type CaptureBody } from "../shared/api";
 import { BODY_MAX_BYTES, EMAIL_CHECK_DEBOUNCE_MS, PORTAL_BASE } from "../shared/config";
 import { fieldsForMessage, mapErrorList } from "../shared/errors";
 import { PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
 import { mergeIntoEmpty, normalizeParsedCv, type Dropped, type ParsedCv } from "../shared/normalize";
+import { readableOrigin, readProfileHtml } from "../shared/pageread";
 import { readPdf, type PdfFile } from "../shared/pdf";
 import { detectPlatform, shortUrl, urlKey } from "../shared/platform";
 import { deleteDraft, getDraft, saveDraft, type FieldSource } from "../shared/storage";
@@ -22,6 +23,7 @@ type Exists = { path?: string } | null;
 export class CaptureView {
   private profileUrl = "";
   private tabUrl = "";
+  private tabId: number | undefined;
   private platform: Platform = "other";
   private sources: Record<string, FieldSource> = {};
   private pdf: PdfFile | null = null;
@@ -38,6 +40,8 @@ export class CaptureView {
     ...PLATFORMS.map((p) => h("option", { value: p }, PLATFORM_LABEL[p])));
   private pageLabel = h("span", { class: "page-url" });
   private movedBar = h("div", { class: "notice warn", hidden: true });
+  private pageBox = h("div", { class: "page-read" });
+  private pageNotes = h("div", { class: "page-notes" });
   private cvBox = h("div", { class: "cv" });
   private cvNotes = h("div", { class: "cv-notes" });
   private topError = h("div", { class: "notice bad", role: "alert", hidden: true });
@@ -80,11 +84,24 @@ export class CaptureView {
     this.body.replaceChildren(
       h("div", { class: "source-row" }, h("label", { class: "sr" }, "Source"), this.platformSelect, this.pageLabel),
       this.movedBar,
+      this.pageBox, this.pageNotes,
       this.cvBox, this.cvNotes, this.fileInput,
       this.form.el,
       h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote),
     );
     this.renderCv();
+    this.renderPageBox();
+  }
+
+  /** "Read this page" for pages the panel knows how to read (Resdex profiles). */
+  private renderPageBox(message?: { text: string; bad?: boolean }, working?: string): void {
+    const readable = !!readableOrigin(this.profileUrl);
+    this.pageBox.hidden = !readable;
+    if (!readable) return clear(this.pageBox);
+    fill(this.pageBox,
+      h("button", { type: "button", class: "btn secondary small", disabled: !!working || this.busy, onclick: () => this.readPage() },
+        working ?? "Read this page"),
+      message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null);
   }
 
   private renderCv(message?: { text: string; bad?: boolean }, working?: string): void {
@@ -121,6 +138,7 @@ export class CaptureView {
       const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
       if (this.disposed) return;
       this.tabUrl = tab?.url ?? "";
+      this.tabId = tab?.id;
       this.onTabChanged();
     };
     const onActivated: Parameters<typeof chrome.tabs.onActivated.addListener>[0] = (info) => { if (info.windowId === win.id) void read(); };
@@ -132,6 +150,7 @@ export class CaptureView {
     this.tabListeners.push(() => chrome.tabs.onActivated.removeListener(onActivated), () => chrome.tabs.onUpdated.removeListener(onUpdated));
     const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
     this.tabUrl = tab?.url ?? "";
+    this.tabId = tab?.id;
   }
 
   private isDirty(): boolean {
@@ -160,6 +179,7 @@ export class CaptureView {
     this.movedBar.hidden = true;
     this.topError.hidden = true;
     clear(this.cvNotes);
+    clear(this.pageNotes);
     clear(this.form.slot("email"));
 
     const draft = url ? await getDraft(urlKey(url)) : null;
@@ -172,6 +192,7 @@ export class CaptureView {
     this.pageLabel.textContent = shortUrl(url);
     this.pageLabel.title = url;
     this.renderCv(draft?.hadCv ? { text: "Draft restored. Attach the CV again, it is not kept in drafts." } : undefined);
+    this.renderPageBox();
     this.refreshSave();
     this.scheduleEmailCheck(0);
   }
@@ -260,6 +281,78 @@ export class CaptureView {
       this.exists?.path ? this.portalLink(this.exists.path, "Open in Uhire") : null);
   }
 
+  // ---- reading the page ----------------------------------------------------------------
+
+  /**
+   * Starts inside the click on purpose: Chrome only shows its permission prompt during a click.
+   * Once allowed, the request resolves straight away without a prompt.
+   */
+  private readPage(): void {
+    const origin = readableOrigin(this.profileUrl);
+    if (!origin || this.busy) return;
+    chrome.permissions.request({ origins: [origin] }).then(
+      (granted) => granted
+        ? void this.readPageNow()
+        : this.renderPageBox({ text: "Uhire Capture needs your permission to read Resdex pages. Click Read this page again and choose Allow.", bad: true }),
+      () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
+  }
+
+  private async readPageNow(): Promise<void> {
+    const forUrl = this.profileUrl;
+    const tabId = this.tabId;
+    // Never read one page into a form that belongs to another.
+    if (tabId === undefined || urlKey(this.tabUrl) !== urlKey(forUrl)) {
+      return this.renderPageBox({ text: "Go back to the page this form is for, then read it.", bad: true });
+    }
+    this.renderPageBox(undefined, "Reading page…");
+    let got: { url: string; html: string } | undefined;
+    try {
+      // Copies the page as it is on screen. Nothing runs in the page beyond this, and the HTML
+      // never leaves the panel: only the checked form values are sent when the recruiter saves.
+      const [res] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => ({ url: location.href, html: document.documentElement.outerHTML }),
+      });
+      got = res?.result as typeof got;
+    } catch {
+      got = undefined;
+    }
+    if (this.disposed || urlKey(this.profileUrl) !== urlKey(forUrl)) return;
+    if (!got || typeof got.html !== "string") return this.renderPageBox({ text: "Could not read this page. Reload it and try again.", bad: true });
+    if (urlKey(got.url) !== urlKey(forUrl)) return this.renderPageBox({ text: "The tab moved to another page while reading. Try again.", bad: true });
+
+    const read = readProfileHtml(got.html);
+    if (!read.ok) return this.renderPageBox({ text: read.message, bad: true });
+    const values = this.form.getValues();
+    const filled = mergeIntoEmpty(values, read.values);
+    for (const key of filled) this.sources[key] = "page";
+    this.form.setValues(values);
+    this.form.setSources(this.sources);
+    this.form.clearErrors(filled);
+    this.topError.hidden = true;
+    this.renderPageBox({ text: filled.length
+      ? `Filled ${filled.length} field${filled.length === 1 ? "" : "s"} from this page. Check them before saving.`
+      : "Nothing new to fill from this page." });
+    this.renderDropped(this.pageNotes, read.dropped, "this page", read.notes);
+    if (filled.includes("email")) {
+      this.exists = null;
+      clear(this.form.slot("email"));
+      this.refreshSave();
+      this.scheduleEmailCheck(0);
+    }
+    this.scheduleDraft();
+  }
+
+  /** Values a source offered that the form could not take, so the recruiter can fill them by hand. */
+  private renderDropped(box: HTMLElement, dropped: Dropped[], from: string, notes: string[] = []): void {
+    clear(box);
+    for (const note of notes) box.append(h("div", { class: "notice warn" }, note));
+    if (!dropped.length) return;
+    box.append(h("details", { class: "notice warn" },
+      h("summary", {}, `${dropped.length} value${dropped.length === 1 ? "" : "s"} from ${from} not used. Fill by hand if needed.`),
+      h("ul", {}, ...dropped.map((d) => h("li", {}, h("strong", {}, `${d.label}: `), `"${d.value}" (${d.reason})`)))));
+  }
+
   // ---- CV (API 4) -----------------------------------------------------------------------
 
   private async attach(file: File): Promise<void> {
@@ -307,12 +400,7 @@ export class CaptureView {
   }
 
   private renderCvNotes(dropped: Dropped[], emailSuggestion: string | null): void {
-    clear(this.cvNotes);
-    if (dropped.length) {
-      this.cvNotes.append(h("details", { class: "notice warn" },
-        h("summary", {}, `${dropped.length} value${dropped.length === 1 ? "" : "s"} from the CV not used. Fill by hand if needed.`),
-        h("ul", {}, ...dropped.map((d) => h("li", {}, h("strong", {}, `${d.label}: `), `"${d.value}" (${d.reason})`)))));
-    }
+    this.renderDropped(this.cvNotes, dropped, "the CV");
     const current = String(this.form.getValues().email ?? "").trim().toLowerCase();
     if (emailSuggestion && emailSuggestion !== current) {
       const slot = this.form.slot("email");

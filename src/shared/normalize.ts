@@ -1,6 +1,6 @@
 /**
- * Turns the AI's reading of a CV (API 4 `data.parsed`) into values the capture form accepts.
- * The parser returns free text; the capture API rejects anything outside its lists. So every
+ * Turns the AI's reading of a CV (API 4 `data.parsed`), or values read off a profile page, into
+ * values the capture form accepts. Both sources give free text; the capture API rejects anything outside its lists. So every
  * value is checked here, and anything that would be rejected is dropped and reported rather
  * than guessed.
  */
@@ -47,17 +47,11 @@ const ALIASES: Record<string, Record<string, string>> = {
   },
 };
 
-function matchOption(def: FieldDef, raw: string): string | null {
+export function matchOption(def: FieldDef, raw: string): string | null {
   const key = squash(raw);
   if (!key) return null;
   return def.options!.find((o) => squash(o) === key) ?? ALIASES[def.key]?.[key] ?? null;
 }
-
-/** Where a form field comes from when the parser uses a different key or unit. */
-const SOURCES: Record<string, (p: ParsedCv) => unknown> = {
-  totalExperienceMonths: (p) => yearsToMonths(p.totalExperienceYears),
-  relevantExperienceMonths: (p) => yearsToMonths(p.relevantExperienceYears),
-};
 
 function yearsToMonths(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? Math.round(v * 12) : null;
@@ -66,27 +60,37 @@ function yearsToMonths(v: unknown): number | null {
 const isBlank = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
 const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v)).slice(0, 80);
 
-export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): NormalizedCv {
+/** A dropped value, labelled the way the form labels it. */
+export function dropEntry(key: string, value: unknown, reason: string): Dropped {
+  const def = FIELDS.find((f) => f.key === key);
+  return { key, label: def?.label ?? key, value: show(value), reason };
+}
+
+/**
+ * Checks raw values keyed by form field (from a CV parse or a page read) against the form's own
+ * rules. Anything the capture API would reject is dropped and reported, never guessed.
+ */
+export function normalizeValues(raw: Record<string, unknown>, now: Date = new Date()): { values: FormValues; dropped: Dropped[] } {
   const values: FormValues = {};
   const dropped: Dropped[] = [];
   const drop = (def: FieldDef, value: unknown, reason: string) =>
     dropped.push({ key: def.key, label: def.label, value: show(value), reason });
 
   for (const def of FIELDS) {
-    const raw = SOURCES[def.key] ? SOURCES[def.key]!(parsed) : parsed[def.key];
-    if (isBlank(raw)) continue;
+    const value = raw[def.key];
+    if (isBlank(value)) continue;
 
     let candidate: FormValue;
     switch (def.kind) {
       case "select": {
-        const text = typeof raw === "boolean" ? (raw ? "Yes" : "No") : String(raw);
+        const text = typeof value === "boolean" ? (value ? "Yes" : "No") : String(value);
         const hit = matchOption(def, text);
-        if (!hit) { drop(def, raw, "not one of the Uhire options"); continue; }
+        if (!hit) { drop(def, value, "not one of the Uhire options"); continue; }
         candidate = hit;
         break;
       }
       case "multi": {
-        const items = splitList(Array.isArray(raw) ? raw.map(String) : String(raw));
+        const items = splitList(Array.isArray(value) ? value.map(String) : String(value));
         const hits = new Set<string>();
         const misses: string[] = [];
         for (const i of items) {
@@ -99,7 +103,7 @@ export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): Nor
         break;
       }
       case "tags": {
-        let items = splitList(Array.isArray(raw) ? raw.map(String) : String(raw));
+        let items = splitList(Array.isArray(value) ? value.map(String) : String(value));
         const fits = (i: string) => (!def.maxLen || i.length <= def.maxLen) && (!def.minLen || i.length >= def.minLen);
         const misfit = items.filter((i) => !fits(i));
         if (misfit.length) drop(def, misfit, "wrong length for one item");
@@ -110,21 +114,21 @@ export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): Nor
         break;
       }
       case "bool":
-        if (typeof raw !== "boolean") { drop(def, raw, "not a yes/no value"); continue; }
-        candidate = String(raw);
+        if (typeof value !== "boolean") { drop(def, value, "not a yes/no value"); continue; }
+        candidate = String(value);
         break;
       case "text":
       case "textarea": {
-        const s = String(raw).trim();
+        const s = String(value).trim();
         candidate = def.maxLen && def.key !== "panNumber" ? s.slice(0, def.maxLen) : s;
         break;
       }
       default:
-        candidate = String(raw).trim();
+        candidate = String(value).trim();
     }
 
     const res = checkField(def, candidate, now);
-    if (res.error) { drop(def, raw, res.error.toLowerCase()); continue; }
+    if (res.error) { drop(def, value, res.error.toLowerCase()); continue; }
     // Keep the checked form (e.g. the canonical LinkedIn link) where it is a plain string.
     values[def.key] = typeof res.value === "string" ? res.value : candidate;
   }
@@ -133,10 +137,22 @@ export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): Nor
   const total = Number(values.totalExperienceMonths ?? NaN);
   const relevant = Number(values.relevantExperienceMonths ?? NaN);
   if (Number.isFinite(relevant) && Number.isFinite(total) && relevant > total) {
-    const def = FIELDS.find((f) => f.key === "relevantExperienceMonths")!;
-    drop(def, `${relevant} months`, "more than total experience");
+    dropped.push(dropEntry("relevantExperienceMonths", `${relevant} months`, "more than total experience"));
     delete values.relevantExperienceMonths;
   }
+  return { values, dropped };
+}
+
+export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): NormalizedCv {
+  // The parser gives experience in years; the form keeps whole months.
+  // The CV never fills email directly (it is offered as a suggestion below), whatever the parser sends.
+  const { email: _ignored, ...rest } = parsed;
+  const raw: Record<string, unknown> = {
+    ...rest,
+    totalExperienceMonths: yearsToMonths(parsed.totalExperienceYears),
+    relevantExperienceMonths: yearsToMonths(parsed.relevantExperienceYears),
+  };
+  const { values, dropped } = normalizeValues(raw, now);
 
   const resumeText = typeof parsed.resumeText === "string" ? parsed.resumeText.trim() : "";
   if (resumeText) values.resumeText = resumeText.slice(0, RESUME_TEXT_MAX);

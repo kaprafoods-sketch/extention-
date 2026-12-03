@@ -207,7 +207,73 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await other.close();
   await page.bringToFront();
 
-  // 9. Revoked pairing
+  // 9. Reading a Resdex profile (sanitised copies of real pages, served at the real host)
+  const FIX = path.resolve("tests/fixtures/resdex");
+  await ctx.route("https://resdex.naukri.com/**", (route) => {
+    const f = new URL(route.request().url()).searchParams.get("f");
+    const file = path.join(FIX, `${f}.html`);
+    const body = /^[a-z]+$/.test(f || "") && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "<html><body><h1>Search resumes</h1></body></html>";
+    return route.fulfill({ status: 200, contentType: "text/html", body });
+  });
+  const rdx = await ctx.newPage();
+  await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=employed");
+  await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
+  await page.click(".capture > .notice.warn .btn.link");
+  await page.waitForSelector(".page-read:not([hidden]) .btn");
+  check("Resdex profile detected and Read this page offered", (await page.inputValue(".platform")) === "resdex");
+  await page.click(".page-read .btn");
+  await page.waitForSelector(".page-read > .ok, .page-read > .error");
+  const readMsg = await page.textContent(".page-read");
+  const val = (k) => input(k).inputValue();
+  check("page read fills the form", /Filled \d+ fields from this page/.test(readMsg)
+    && (await val("firstName")) === "Ananya" && (await val("lastName")) === "Kulkarni"
+    && (await val("currentCompany")) === "Northwind Analytics" && (await val("currentDesignation")) === "Senior Data Analyst"
+    && (await val("currentCTC")) === "3" && (await val("expectedCTC")) === "6" && (await val("noticePeriodDays")) === "15"
+    && (await val("pgDegree")) === "MBA / PGDM" && (await val("pgYearOfPassing")) === "2021" && (await val("dob")) === "1997-03-14"
+    && (await val("gender")) === "Female", readMsg);
+  check("experience read as years and months", (await field("totalExperienceMonths").locator("input").nth(0).inputValue()) === "4"
+    && (await field("totalExperienceMonths").locator("input").nth(1).inputValue()) === "6");
+  check("candidate's email, not the recruiter's from the page header", (await val("email")) === "ananya.k@example.com");
+  const skillsText = await val("skills");
+  check("key skills only: not 'May also know', not other candidates", skillsText.includes("sql") && skillsText.includes("advanced excel")
+    && !/Statistics|Java/.test(skillsText), skillsText);
+  check("page values marked as from page", (await field("lastName").textContent()).includes("from page") && (await field("lastName").getAttribute("class")).includes("prefilled"));
+  check("unreadable degree reported, not guessed", (await page.textContent(".page-notes")).includes("B.B.A. / B.M.S.") && (await val("ugDegree")) === "");
+  await page.waitForFunction(() => document.querySelector('.field[data-key="email"] .slot')?.textContent.includes("New to Uhire"));
+  check("duplicate check runs on the email read from the page", true);
+  await page.locator(".page-notes summary").click();
+  await shot("08-resdex-read");
+  await save.click();
+  await page.waitForSelector(".saved");
+  const fromPage = state.captures.at(-1);
+  check("saved with platform resdex and page sources", fromPage.platform === "resdex" && fromPage.profileUrl.startsWith("https://resdex.naukri.com/v3/preview")
+    && fromPage.fieldSources.lastName === "page" && fromPage.fieldSources.currentCTC === "page" && fromPage.captured.totalExperienceMonths === 54
+    && fromPage.captured.currentCTC === 3 && fromPage.captured.pgDegree === "MBA / PGDM" && !("category" in fromPage.captured) && !fromPage.resumePdfBase64,
+    JSON.stringify(fromPage.fieldSources).slice(0, 90));
+  await page.click(".saved .btn.secondary");
+  await page.waitForSelector(".page-read:not([hidden]) .btn");
+
+  await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=previous");
+  await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("f=previous"));
+  await input("expectedCTC").fill("9");
+  await page.click(".page-read .btn");
+  await page.waitForSelector(".page-read > .ok, .page-read > .error");
+  const notes2 = await page.textContent(".page-notes");
+  check("between jobs: past employer and ₹ 0 left empty and explained", (await val("currentCompany")) === "" && (await val("currentCTC")) === ""
+    && /past job/.test(notes2) && /₹ 0/.test(notes2) && (await val("firstName")) === "Meera" && (await val("ugDegree")) === "BA", notes2.slice(0, 120));
+  check("typed values are never overwritten by a page read", (await val("expectedCTC")) === "9" && (await field("expectedCTC").textContent()).includes("from page") === false);
+
+  await rdx.goto("https://resdex.naukri.com/v3/search?f=none");
+  await page.waitForFunction(() => { const b = document.querySelector(".capture > .notice.warn"); return b && !b.hidden; });
+  await page.click(".capture > .notice.warn .btn.link");
+  await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("search"));
+  await page.click(".page-read .btn");
+  await page.waitForSelector(".page-read > .error");
+  check("a Resdex page that is not a profile says so", (await page.textContent(".page-read > .error")).includes("not a Resdex candidate profile"));
+  await rdx.close();
+  await page.bringToFront();
+
+  // 10. Revoked pairing
   state.tokenValid = false;
   await page.reload();
   await page.waitForSelector(".code-input");

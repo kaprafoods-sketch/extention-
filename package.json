@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "VITE_API_BASE=http://127.0.0.1:8765 vite build --outDir dist-e2e && node e2e/run.cjs"
+    "e2e": "VITE_API_BASE=http://127.0.0.1:8765 vite build --mode e2e --outDir dist-e2e && node e2e/run.cjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.9",
