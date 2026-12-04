@@ -1,5 +1,7 @@
 import { PDF_MAX_BYTES, PDF_MIN_BYTES } from "./config";
 import { formatBytes } from "./util";
+import { textToPdf } from "./textpdf";
+import { wordToText } from "./word";
 
 export interface PdfFile { name: string; bytes: number; base64: string }
 
@@ -19,6 +21,20 @@ export const WORD_CV_MESSAGE = "This is a Word CV. Uhire takes PDF CVs only for 
 
 export function isWordFile(name: string, type: string): boolean {
   return /\.docx?$/i.test(name) || /msword|officedocument\.wordprocessingml/i.test(type);
+}
+
+/**
+ * A Word CV becomes a PDF, because Uhire stores and reads PDF CVs only. The text is laid out the
+ * same way as a generated Resdex CV, and every page says it was converted from the Word file.
+ * `name` (the candidate's name from the form) only picks which line goes first.
+ */
+export async function wordToPdfFile(file: File, name = ""): Promise<{ file: File } | { error: string }> {
+  const res = await wordToText(new Uint8Array(await file.arrayBuffer()));
+  if ("error" in res) return res;
+  const base = file.name.replace(/\.(docx?|rtf)$/i, "") || "cv";
+  const pdf = textToPdf(res.text, `Converted from Word CV - ${file.name}`, name,
+    `Converted from the candidate's Word CV (${file.name}) by Uhire Capture. Text only, original layout not kept.`);
+  return { file: new File([pdf], `${base}.pdf`, { type: "application/pdf" }) };
 }
 
 export async function readPdf(file: File): Promise<{ pdf: PdfFile } | { error: string }> {

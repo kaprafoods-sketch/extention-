@@ -56,3 +56,27 @@ export function shortUrl(url: string): string {
     return url || "this page";
   }
 }
+
+/** Query keys that name the candidate on Naukri and Resdex. Everything else is search session. */
+const PROFILE_URL_MAX = 500;
+
+/**
+ * The profile link to store with the candidate. Resdex links carry the search that found the
+ * candidate (search ids, result index), which expires, and can run past the API's 500 characters.
+ * This keeps the page path and only the parameters that name the candidate, and never cuts a
+ * value in half: if even that is too long, the query is dropped (the Naukri ID is sent in its own
+ * field anyway).
+ */
+export function stableProfileUrl(url: string): string {
+  let u: URL;
+  try { u = new URL(url); } catch { return url.length <= PROFILE_URL_MAX ? url : ""; }
+  u.hash = "";
+  // Naukri and Resdex: the page only, no query. The candidate is saved by their Naukri profile
+  // ID (its own field), so the long encrypted address never ends up in Uhire's remarks or documents.
+  if (/(^|\.)(naukri|resdex)\.com$/i.test(u.hostname)) u.search = "";
+  const full = u.toString();
+  if (full.length <= PROFILE_URL_MAX) return full;
+  u.search = "";
+  const bare = u.toString();
+  return bare.length <= PROFILE_URL_MAX ? bare : u.origin + "/";
+}

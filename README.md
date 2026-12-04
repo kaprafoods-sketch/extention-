@@ -11,6 +11,23 @@ What works today:
 - Attach a CV (PDF), have Uhire AI read it, and fill the empty fields for review
 - Save, with every API error mapped back to the field it belongs to
 - Drafts per page, so nothing typed is lost if the panel closes
+- Review by exception (the "Uhire Capture UI and Workflow" design):
+  - Steps bar on a profile: Page read, CV, Review, Save, each one scrolls to its part.
+  - Summary card (name, role, experience, location, CTC, notice, skills) with the duplicate banner.
+  - "Before you capture": page actions such as revealing the phone, with a read again button.
+  - Sources are silent. Only fields where the page and the CV differ carry a "to check" badge,
+    and typing in a field or picking a side clears it.
+  - "Ask on call" list with Copy. On save it is added to Remarks under "To confirm on the call:",
+    after the recruiter's own text, unless they untick it. Flags never block a save, only real errors do.
+  - Form sections collapse when they have nothing to check, no error and no empty field, and
+    show "N filled · N to check".
+  - "Skip CV for now" on a profile.
+- Keyboard: Ctrl+Enter saves. Alt+Shift+C (changeable at chrome://extensions/shortcuts) opens the
+  panel on the profile and reads it again.
+- Saved screen: Open in Uhire, Copy call list, today's captures with time taken and the average
+  (kept on this computer only), and the next Naukri profile opened starts its own capture.
+- Pairing goes through on the sixth character, and the pairing screen shows the one-time setup
+  (Naukri pages, downloads, file URL access) with where each one stands.
 
 Not built yet: reading Naukri public profiles, LinkedIn and GitHub pages. There the recruiter fills
 the form from the CV and by hand.
@@ -97,6 +114,10 @@ replace the personal data the same way, and never commit a real candidate's page
   Offer details need offer in hand.
 - **PDF limit is 6.5 MB, not 7.** Base64 adds a third and the request is capped at 10 MB.
 - **Drafts do not keep the PDF.** A restored draft asks for the CV again.
+- **The duplicate banner says "checked by email" because that is all the API checks.** The design
+  also checks by Naukri ID and phone, shows who added the candidate and their stage, and offers to
+  send page changes to the existing record. Those need new API endpoints, so the panel does not
+  claim them.
 
 ## Page reading (Naukri and Resdex)
 
@@ -109,9 +130,16 @@ replace the personal data the same way, and never commit a real candidate's page
 - **What the text reader sees.** Where the container exists, only its text is read. The rest of the page holds the recruiter's header and other candidates.
 - **Notes.** Things to confirm on the call (phone not revealed, CTC split, serving notice, hidden locations) show as notes. They are not guessed into fields.
 - **The CV is the primary source.** A CV is scanned as soon as it is attached, by hand or from Resdex. Its values replace values read from the page, never typed ones. Each replaced page value is listed with "Use page value" to put it back. If the name or date of birth differs, the panel warns that the CV may be another person's. Email is still never filled from the CV; it stays a suggestion.
-- **The attached CV on Resdex.** Resdex shows the CV as text inside a same-origin `<iframe id="cv-iframe" srcdoc=…>`, not as a file. The panel reads that text from the profile frame, so nothing is requested from Naukri. It puts the text into a plain text PDF (`textpdf.ts`), because the Uhire API reads PDF CVs only, then scans it like any CV. That PDF is also what gets saved as the candidate's CV. The frame is lazy loaded, so after an automatic read the panel looks again 4 times, 1.5 s apart, then asks the recruiter to scroll to the CV and click "Get attached CV".
+- **Except facts the job site states.** Total experience, CTCs, notice period, serving notice, last working day, date of birth, gender and current location read from the page are kept over a differing CV value (`PAGE_WINS` in `conflicts.ts`), because the CV reader only estimates them. Each is listed with "Use CV value". The CV still fills them when the page had none.
+- **CV reader remarks are a suggestion.** The parser's own `remarks` are its summary, not the CV's words, so they are shown under "Suggested remarks from the CV reader" with "Add to Remarks", never filled.
+- **Checks before saving** (`checks.ts`): a note when the page and CV totals differ by 6 months or more, and when the years since the latest degree exceed stated experience by 2 years or more (ask on the screening call).
+- **Short profile link, ID in its own field.** On Naukri and Resdex `profileUrl` is the page without its query (`https://resdex.naukri.com/v3/preview`). The candidate is identified by **Naukri profile ID**, the `uresid` (or `resId`, `uniqId`) from the address. Resdex's `uresid` is longer than the 60 characters the field holds, so its first 60 are kept. Other sites' links are sent as they are, without the fragment.
+- **Remarks are the recruiter's.** Nothing is written into the Remarks box. Text a page offers (Naukri recruiter notes, a GitHub bio) and the Ask on call list are added after the recruiter's own text only when saving, and the panel says so above the form.
+- **The attached CV on Resdex.** Resdex shows the CV as text inside a same-origin `<iframe id="cv-iframe" srcdoc=…>`, not as a file. The panel reads that text from the profile frame, so nothing is requested from Naukri. It lays the text out as a PDF (`textpdf.ts`), because the Uhire API reads PDF CVs only, then scans it like any CV: name and contact lines first, bold headings, bullets kept with their text, lines wrapped by printed width. The file is named `<name>-generated-from-resdex-profile.pdf`, its title starts "Generated from Resdex profile", and every page carries a footer saying it is not the candidate's original file. That PDF is what gets saved as the candidate's CV until the original file can be fetched. The frame is lazy loaded, so after an automatic read the panel looks again 4 times, 1.5 s apart, then asks the recruiter to scroll to the CV and click "Get attached CV".
 - **Single page app safety.** Resdex swaps candidates without reloading the page. A read is only used once two copies taken 0.6 s apart match. A read that still shows the previous page's candidate is retried and then refused. A read of someone other than the person already in the form is never merged in; the recruiter can start a new capture for them instead (`identity.ts`).
-- **Word CVs.** `.doc` and `.docx` files are recognised, but the Uhire API reads and stores PDFs only, so the recruiter is asked to save the file as PDF. Accepting Word files needs the API to accept them (see below).
+- **Word CVs.** `.doc` and `.docx` files are converted to PDF in the panel (`word.ts`), because the Uhire API reads and stores PDFs only. `.docx` is unzipped and its document and header XML read (paragraphs, tabs, breaks, list bullets, text boxes once); `.doc` is read through its OLE streams and piece table, header first. The text is laid out like a generated CV, and every page says "Converted from the candidate's Word CV (name). Text only, original layout not kept." The file type is decided by its first bytes. Bullets in old `.doc` files are not kept (Word stores them as formatting, not text).
+- **Download CV is step 1.** On a Naukri profile the CV box opens with a "1. Download the CV on Resdex" card ("Waiting for your download…", or the one-time file access setting if it is off). No PDF is made from the page until the recruiter asks: "No CV file on Resdex? Use the CV text from the page instead" makes the labelled PDF from the CV text, and a later download replaces it.
+- **The recruiter's own downloads.** With the `downloads` permission the panel sees a CV (PDF, DOC or DOCX) downloaded from a Naukri or Resdex page in the last 5 minutes. On a profile page with no CV or only the generated one, it is attached by itself; otherwise it is offered ("Use this instead"). The file is read from disk, which needs Chrome's "Allow access to file URLs" switched on once for the extension (the panel says so and links to the setting; until then the file can be dragged in). Nothing is clicked or fetched on Naukri's page: Naukri flagged a build that did that.
 - **Alt email removed.** The form no longer has it, and no reader fills it.
 - **Markdown.** "Download as Markdown" exports the form, the notes and the values that were not used.
 - **Not wired yet.** The GitHub and generic readers (`pageread/github.ts`, `generic.ts`) are tested but not used in the panel. Using them needs a decision on extra host permissions.

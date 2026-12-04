@@ -5,6 +5,7 @@ import {
 import type { FieldSource } from "../shared/storage";
 import { splitList } from "../shared/util";
 import { computedCtc, isVisible, type FieldErrors } from "../shared/validate";
+import { sectionCounts, sectionSummary } from "../shared/review";
 import { h } from "./dom";
 
 interface Control {
@@ -20,21 +21,70 @@ interface Row { wrap: HTMLElement; error: HTMLElement; badge: HTMLElement; slot:
 const REQUIRED_MARK: Record<string, string> = {
   lastName: "*", email: "*", skills: "*", currentCTC: "*", ugDegree: "* UG or PG",
 };
-const SOURCE_LABEL: Record<FieldSource, string> = { cv: "from CV", page: "from page", typed: "" };
+/** Sources are shown on hover only: silence means the page and the CV agree. Badges are for decisions. */
+const SOURCE_TITLE: Record<FieldSource, string> = { cv: "Filled from the CV", page: "Filled from the page", typed: "" };
 
 export class FormView {
   readonly el: HTMLFormElement;
   private values: FormValues = emptyValues();
   private rows = new Map<string, Row>();
+  private sections = new Map<string, { box: HTMLDetailsElement; count: HTMLElement }>();
+  private flagged = new Set<string>();
 
   constructor(private onInput: (key: string) => void) {
     this.el = h("form", { class: "form", novalidate: true, onsubmit: (e: Event) => e.preventDefault() });
     for (const section of SECTIONS) {
       const grid = h("div", { class: "grid" });
       for (const def of FIELDS.filter((f) => f.section === section.id)) grid.append(this.buildRow(def));
-      this.el.append(h("section", { class: "section" }, h("h2", {}, section.title), grid));
+      const count = h("span", { class: "section-count" });
+      const box = h("details", { class: "section", open: true, "data-section": section.id },
+        h("summary", {}, h("h2", {}, section.title), count), grid);
+      this.sections.set(section.id, { box, count });
+      this.el.append(box);
     }
     this.refreshDerived();
+  }
+
+  /** Fields the recruiter has to decide on (page and CV differ). Only these carry a badge. */
+  setFlags(keys: Iterable<string>): void {
+    this.flagged = new Set(keys);
+    for (const [key, row] of this.rows) {
+      const on = this.flagged.has(key);
+      row.badge.textContent = on ? "to check" : "";
+      row.wrap.classList.toggle("flag", on);
+    }
+    this.refreshCounts();
+  }
+
+  /**
+   * Review by exception: sections with nothing to check, no error and no empty field close, so
+   * the recruiter reads only what needs them. They open again with one click, or on an error.
+   */
+  collapseSettled(): void {
+    const counts = sectionCounts(this.values, this.flagged);
+    for (const c of counts) {
+      const s = this.sections.get(c.id)!;
+      const errors = s.box.querySelector(".field.has-error");
+      s.box.open = !!(c.toCheck || c.empty || errors);
+    }
+  }
+
+  openAll(): void {
+    for (const s of this.sections.values()) s.box.open = true;
+  }
+
+  private countTimer = 0;
+  private refreshCountsSoon(): void {
+    clearTimeout(this.countTimer);
+    this.countTimer = window.setTimeout(() => this.refreshCounts(), 0);
+  }
+
+  private refreshCounts(): void {
+    for (const c of sectionCounts(this.values, this.flagged)) {
+      const s = this.sections.get(c.id)!;
+      s.count.textContent = sectionSummary(c);
+      s.box.classList.toggle("has-check", c.toCheck > 0);
+    }
   }
 
   getValues(): FormValues {
@@ -58,6 +108,7 @@ export class FormView {
       const msg = errors[key] ?? "";
       row.error.textContent = msg;
       row.wrap.classList.toggle("has-error", !!msg);
+      if (msg) (row.wrap.closest("details") as HTMLDetailsElement | null)?.setAttribute("open", "");
     }
   }
 
@@ -73,7 +124,8 @@ export class FormView {
   setSources(sources: Record<string, FieldSource>): void {
     for (const [key, row] of this.rows) {
       const src = sources[key];
-      row.badge.textContent = src ? SOURCE_LABEL[src] : "";
+      row.wrap.title = src ? SOURCE_TITLE[src] : "";
+      if (src) row.wrap.dataset.source = src; else delete row.wrap.dataset.source;
       row.wrap.classList.toggle("prefilled", src === "cv" || src === "page");
     }
   }
@@ -87,6 +139,7 @@ export class FormView {
     for (const def of FIELDS) {
       const row = this.rows.get(def.key)!;
       if (!row.wrap.classList.contains("has-error") || row.wrap.hidden) continue;
+      (row.wrap.closest("details") as HTMLDetailsElement | null)?.setAttribute("open", "");
       row.wrap.scrollIntoView({ block: "center", behavior: "smooth" });
       row.control.focus();
       return;
@@ -122,6 +175,7 @@ export class FormView {
 
   /** Things that follow from other fields: conditional rows and the worked-out total CTC. */
   private refreshDerived(): void {
+    this.refreshCountsSoon();
     for (const def of FIELDS) {
       if (def.showIf) this.rows.get(def.key)!.wrap.hidden = !isVisible(def, this.values);
     }
