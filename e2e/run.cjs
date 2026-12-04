@@ -62,6 +62,7 @@ const server = http.createServer((req, res) => {
     if (url.pathname === "/api/v1/ext/parse-cv") {
       if (!Buffer.from(body.resumePdfBase64, "base64").toString("latin1").startsWith("%PDF-")) return env(res, 400, { message: "File is not a PDF" });
       const pdfText = Buffer.from(body.resumePdfBase64, "base64").toString("latin1");
+      state.lastPdfText = pdfText;
       return env(res, 200, { data: { parsedTextChars: 5321, parsed: pdfText.includes("ANANYA KULKARNI") ? PARSED_ANANYA : PARSED } });
     }
     if (url.pathname === "/api/v1/ext/capture") {
@@ -87,8 +88,15 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     channel: "chromium", headless: true, viewport: { width: 380, height: 900 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--no-proxy-server"],
   });
-  const sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent("serviceworker"));
+  let sw = ctx.serviceWorkers()[0] || (await ctx.waitForEvent("serviceworker"));
   const extId = new URL(sw.url()).host;
+  // "Allow access to file URLs", as the recruiter switches it on once, so downloads can be read.
+  const ext = await ctx.newPage();
+  await ext.goto("chrome://extensions/");
+  await ext.evaluate((id) => new Promise((r) => chrome.developerPrivate.updateExtensionConfiguration({ extensionId: id, fileAccess: true }, r)), extId);
+  await ext.close();
+  await new Promise((r) => setTimeout(r, 1500)); // the extension restarts with the new setting
+  sw = ctx.serviceWorkers().find((w) => w.url().includes(extId)) || (await ctx.waitForEvent("serviceworker"));
   const panelUrl = `chrome-extension://${extId}/src/sidepanel/index.html`;
   const page = await ctx.newPage();
   const errors = [];
@@ -129,7 +137,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   const word = path.join(os.tmpdir(), "Rahul_Sharma.docx"); fs.writeFileSync(word, Buffer.alloc(3000, "w"));
   await page.setInputFiles('input[type="file"]', word);
   await page.waitForSelector(".cv .error");
-  check("Word CV gets a clear PDF-only message, nothing sent", (await page.textContent(".cv .error")).includes("Save As > PDF") && !state.calls.includes("POST /api/v1/ext/parse-cv"));
+  check("a broken Word file gets a clear message, nothing sent", /save it as PDF/i.test(await page.textContent(".cv .error")) && !state.calls.includes("POST /api/v1/ext/parse-cv"));
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
   check("CV is scanned as soon as it is attached, no click", state.calls.includes("POST /api/v1/ext/parse-cv"));
@@ -227,8 +235,13 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
 
   // 9. Reading a Resdex profile (sanitised copies of real pages, served at the real host)
   const FIX = path.resolve("tests/fixtures/resdex");
+  const ORIGINAL_PDF = Buffer.from(`%PDF-1.4\n% ANANYA KULKARNI ORIGINAL CV\n${"% filler line for the test file\n".repeat(30)}%%EOF\n`, "latin1");
+  const WORD_DIR = path.resolve("tests/fixtures/word");
   await ctx.route("https://resdex.naukri.com/**", (route) => {
-    const f = new URL(route.request().url()).searchParams.get("f");
+    const reqUrl = new URL(route.request().url());
+    if (reqUrl.pathname === "/cvfile/Ananya_Kulkarni_Resume.pdf") return route.fulfill({ status: 200, contentType: "application/pdf", headers: { "content-disposition": 'attachment; filename="Ananya_Kulkarni_Resume.pdf"' }, body: ORIGINAL_PDF });
+    if (reqUrl.pathname === "/cvfile/rohan.docx") return route.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers: { "content-disposition": 'attachment; filename="rohan.docx"' }, body: fs.readFileSync(path.join(WORD_DIR, "rohan.docx")) });
+    const f = reqUrl.searchParams.get("f");
     const file = path.join(FIX, `${f}.html`);
     let body = /^[a-z]+$/.test(f || "") && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "<html><body><h1>Search resumes</h1></body></html>";
     // cv=late: Resdex lazy loads the CV frame; fill its srcdoc only after a few seconds.
@@ -236,6 +249,8 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
       body = body.replace(/(<iframe id="cv-iframe"[^>]*?) srcdoc="([^"]*)"/, (_m, open, doc) =>
         `${open}></iframe><script>setTimeout(() => { document.getElementById("cv-iframe").srcdoc = ${JSON.stringify(doc.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"))}; }, 3000)</script><iframe hidden`);
     }
+    // links=1: download links the recruiter clicks themselves (a real, trusted click).
+    if (reqUrl.searchParams.get("links")) body = body.replace("</body>", '<a id="dl-pdf" href="/cvfile/Ananya_Kulkarni_Resume.pdf">pdf</a> <a id="dl-docx" href="/cvfile/rohan.docx">docx</a></body>');
     return route.fulfill({ status: 200, contentType: "text/html", body });
   });
   const rdx = await ctx.newPage();
@@ -375,6 +390,41 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".page-read > .error");
   check("a Resdex page that is not a profile says so, with what was seen", (await page.textContent(".page-read > .error")).includes("not look like a Resdex candidate profile")
     && (await page.locator(".page-read details.diag li").count()) > 0, await page.textContent(".page-read > .error"));
+  // Word CVs are sent as PDF.
+  if (await page.locator(".cv-actions >> text=Remove").count()) await page.click(".cv-actions >> text=Remove");
+  for (const n of ["rohan.docx", "rohan.doc"]) {
+    const before = state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length;
+    await page.setInputFiles('input[type="file"]', path.join(WORD_DIR, n));
+    await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("rohan.pdf"), null, { timeout: 8000 }).catch(() => {});
+    check(`${n} converted to PDF, scanned and labelled`, (await page.locator(".cv-name").count()) === 1 && (await page.textContent(".cv-name")).includes("rohan.pdf")
+      && state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length === before + 1
+      && state.lastPdfText.includes("(ROHAN MEHTA | rohan.m@example.com | +91 98765 43210) Tj") && state.lastPdfText.includes("Converted from the candidate's Word CV \\(" + n + "\\)")
+      && (await page.textContent(".cv")).includes("Converted from the Word CV"), await page.textContent(".cv"));
+    await page.click(".cv-actions >> text=Remove");
+  }
+
+  // The recruiter's own download from Resdex replaces the generated CV, by itself.
+  await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=previous&n=dl");
+  await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") === "Meera", null, { timeout: 12000 });
+  await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=employed&links=1");
+  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("generated-from-resdex-profile.pdf"), null, { timeout: 12000 });
+  await page.waitForSelector(".cv > .ok");
+  let parses = state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length;
+  await rdx.click("#dl-pdf");
+  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("Ananya_Kulkarni_Resume.pdf"), null, { timeout: 10000 }).catch(() => {});
+  await page.waitForSelector(".cv > .ok");
+  check("a CV downloaded from Resdex is attached by itself in place of the generated one", (await page.textContent(".cv-name")).includes("Ananya_Kulkarni_Resume.pdf")
+    && state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length === parses + 1 && state.lastPdfText.includes("ORIGINAL CV"), await page.textContent(".cv"));
+  // A second download does not replace a real CV by itself: it is offered.
+  parses = state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length;
+  await rdx.click("#dl-docx");
+  await page.waitForSelector(".download-offer", { timeout: 10000 }).catch(() => {});
+  check("a later download is offered, not swapped in", (await page.locator(".download-offer").count()) === 1 && (await page.textContent(".cv-name")).includes("Ananya_Kulkarni_Resume.pdf")
+    && (await page.textContent(".download-offer")).includes("rohan.docx"));
+  await page.click(".download-offer >> text=Use this instead");
+  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("rohan.pdf"), null, { timeout: 10000 }).catch(() => {});
+  check("a downloaded Word CV is converted to PDF when used", (await page.textContent(".cv-name")).includes("rohan.pdf")
+    && state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length === parses + 1);
   await rdx.close();
   await page.bringToFront();
 

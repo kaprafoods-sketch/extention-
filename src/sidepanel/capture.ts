@@ -10,7 +10,13 @@ import { candidateIdentity, sameCandidate, type Identity } from "../shared/ident
 import { GENERATED_LABEL, textToPdf } from "../shared/textpdf";
 import { profileToMarkdown } from "../shared/export/markdown";
 import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
-import { readPdf, type PdfFile } from "../shared/pdf";
+import { isWordFile, readPdf, wordToPdfFile, type PdfFile } from "../shared/pdf";
+import { cvDownload, fromNaukri, readLocalFile } from "../shared/downloads";
+import { wordKind } from "../shared/word";
+
+const GENERATED_SUFFIX = "-generated-from-resdex-profile.pdf";
+/** A finished download older than this is not offered (it is probably someone else's CV). */
+const DOWNLOAD_FRESH_MS = 5 * 60 * 1000;
 import { detectPlatform, shortUrl, stableProfileUrl, urlKey } from "../shared/platform";
 import { deleteDraft, getDraft, saveDraft, type FieldSource } from "../shared/storage";
 import { formatBytes, isValidEmail } from "../shared/util";
@@ -83,6 +89,7 @@ export class CaptureView {
     document.addEventListener("visibilitychange", flush);
     this.tabListeners.push(() => window.removeEventListener("pagehide", flush), () => document.removeEventListener("visibilitychange", flush));
     await this.watchTabs();
+    this.watchDownloads();
     await this.loadPage(this.tabUrl);
   }
 
@@ -153,6 +160,10 @@ export class CaptureView {
             working ?? (this.parsed ? "Read CV again" : "Fill form from CV")),
           h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.removePdf() }, "Remove"))));
     }
+    if (working && !this.pdf) this.cvBox.append(h("div", { class: "ok", role: "status" }, working));
+    if (this.convertedFrom && this.pdf) this.cvBox.append(h("div", { class: "muted" }, "Converted from the Word CV to PDF (text only) for Uhire."));
+    const offer = this.downloadRow();
+    if (offer) this.cvBox.append(offer);
     if (message) this.cvBox.append(h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text));
   }
 
@@ -211,6 +222,8 @@ export class CaptureView {
     this.flushDraft();
     this.profileUrl = url;
     this.pdf = null;
+    this.download = null;
+    this.convertedFrom = null;
     this.parsed = null;
     this.exists = null;
     this.movedBar.hidden = true;
@@ -515,7 +528,7 @@ export class CaptureView {
     const name = [pageValues.firstName, pageValues.lastName].map((v) => String(v ?? "").trim()).filter(Boolean).join(" ");
     const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "candidate";
     const pdf = textToPdf(cvText, `${GENERATED_LABEL}${name ? ` - ${name}` : ""}`, name);
-    await this.attach(new File([pdf], `${slug}-generated-from-resdex-profile.pdf`, { type: "application/pdf" }));
+    await this.attach(new File([pdf], `${slug}${GENERATED_SUFFIX}`, { type: "application/pdf" }));
   }
 
   /** This page shows someone other than the candidate in this form. */
@@ -564,7 +577,75 @@ export class CaptureView {
 
   // ---- CV (API 4) -----------------------------------------------------------------------
 
+  private pdfIsGenerated(): boolean {
+    return !!this.pdf?.name.endsWith(GENERATED_SUFFIX);
+  }
+
+  // ---- the recruiter's own downloads ------------------------------------------------------
+
+  /** A CV the recruiter downloaded from Naukri, waiting to be attached. */
+  private download: { id: number; path: string; name: string } | null = null;
+  /** Set when the attached PDF was made from a Word CV. */
+  private convertedFrom: string | null = null;
+
+  private watchDownloads(): void {
+    if (!chrome.downloads?.onChanged) return;
+    const onChanged = (d: chrome.downloads.DownloadDelta) => { if (d.state?.current === "complete") void this.onDownloaded(d.id); };
+    chrome.downloads.onChanged.addListener(onChanged);
+    this.tabListeners.push(() => chrome.downloads.onChanged.removeListener(onChanged));
+  }
+
+  private async onDownloaded(id: number): Promise<void> {
+    const [item] = await chrome.downloads.search({ id });
+    const cv = item?.filename ? cvDownload(item) : null;
+    if (this.disposed || !item || !cv || !fromNaukri(item)) return;
+    if (item.endTime && Date.now() - Date.parse(item.endTime) > DOWNLOAD_FRESH_MS) return;
+    this.download = { id, path: item.filename, name: cv.name };
+    // The CV the recruiter just downloaded replaces the one generated from the page on its own.
+    // A CV they attached themselves stays: then it is only offered.
+    if (readableOrigin(this.profileUrl) && (!this.pdf || this.pdfIsGenerated())) await this.attachDownload(true);
+    else this.renderCv();
+  }
+
+  private async attachDownload(auto: boolean): Promise<void> {
+    const d = this.download;
+    if (!d) return;
+    if (!(await chrome.extension.isAllowedFileSchemeAccess())) {
+      if (!auto || !this.pdf) this.renderCv();
+      return this.renderCv({ text: `You downloaded ${d.name}. To attach downloads by themselves, Chrome needs "Allow access to file URLs" on for Uhire Capture (one time). Until then, drag the file into this box.`, bad: true });
+    }
+    let bytes: Uint8Array;
+    try { bytes = await readLocalFile(d.path); } catch {
+      return this.renderCv({ text: `Could not open ${d.name} from your Downloads. Drag it into this box instead.`, bad: true });
+    }
+    if (this.disposed || this.download !== d) return;
+    this.download = null;
+    const type = /\.pdf$/i.test(d.name) ? "application/pdf" : "application/msword";
+    await this.attach(new File([bytes as Uint8Array<ArrayBuffer>], d.name, { type }));
+  }
+
+  /** The pending download, with what can be done with it. */
+  private downloadRow(): HTMLElement | null {
+    const d = this.download;
+    if (!d) return null;
+    return h("div", { class: "download-offer" },
+      h("span", {}, `Downloaded: ${d.name} `),
+      h("button", { type: "button", class: "btn link", onclick: () => void this.attachDownload(false) }, this.pdf ? "Use this instead" : "Attach it"),
+      h("button", { type: "button", class: "btn link", onclick: () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` }) }, "File access setting"),
+      h("button", { type: "button", class: "btn link", onclick: () => chrome.downloads.show(d.id) }, "Show file"));
+  }
+
   private async attach(file: File): Promise<void> {
+    // Word CVs are sent as PDF: Uhire stores and reads PDF only.
+    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    if (isWordFile(file.name, file.type) || wordKind(head)) {
+      this.renderCv(undefined, "Converting Word CV…");
+      const name = [this.form.getValues().firstName, this.form.getValues().lastName].map((v) => String(v ?? "").trim()).filter(Boolean).join(" ");
+      const conv = await wordToPdfFile(file, name);
+      if ("error" in conv) return this.renderCv({ text: conv.error, bad: true });
+      file = conv.file;
+      this.convertedFrom = file.name.replace(/\.pdf$/, "");
+    } else this.convertedFrom = null;
     const res = await readPdf(file);
     if ("error" in res) return this.renderCv({ text: res.error, bad: true });
     this.pdf = res.pdf;

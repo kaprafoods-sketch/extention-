@@ -191,7 +191,7 @@ function bytes(s: string): Uint8Array<ArrayBuffer> {
  * The CV text as a PDF. `name` (from the page) only picks which line of the text is the name, so it
  * can go first; it is never added to the text.
  */
-export function textToPdf(text: string, title = "CV", name = ""): Uint8Array<ArrayBuffer> {
+export function textToPdf(text: string, title = "CV", name = "", footer = FOOTER): Uint8Array<ArrayBuffer> {
   // Wrap, then place lines on pages.
   type Placed = { text: string; size: number; bold: boolean; y: number };
   const pages: Placed[][] = [[]];
@@ -214,12 +214,12 @@ export function textToPdf(text: string, title = "CV", name = ""): Uint8Array<Arr
   objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`;
   objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
   objects[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
-  objects[5] = `<< /Title (${escape(plainLine(title).slice(0, 200) || "CV")}) /Producer (Uhire Capture) /Subject (${GENERATED_LABEL}) >>`;
+  objects[5] = `<< /Title (${escape(plainLine(title).slice(0, 200) || "CV")}) /Producer (Uhire Capture) /Subject (${escape(plainLine(footer).slice(0, 200))}) >>`;
   pages.forEach((placed, i) => {
-    const footer = `${FOOTER}  Page ${i + 1} of ${pages.length}`;
+    const foot = `${plainLine(footer)}  Page ${i + 1} of ${pages.length}`;
     const body = [
       ...placed.map((p) => `BT /${p.bold ? "F2" : "F1"} ${p.size} Tf ${MARGIN} ${p.y.toFixed(1)} Td (${escape(p.text)}) Tj ET`),
-      `0.45 g BT /F1 ${FOOT} Tf ${MARGIN} ${MARGIN - 10} Td (${escape(footer)}) Tj ET 0 g`,
+      `0.45 g BT /F1 ${FOOT} Tf ${MARGIN} ${MARGIN - 10} Td (${escape(foot)}) Tj ET 0 g`,
     ].join("\n");
     objects[pageIds[i]!] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageIds[i]! + 1} 0 R >>`;
     objects[pageIds[i]! + 1] = `<< /Length ${body.length} >>\nstream\n${body}\nendstream`;
