@@ -62,13 +62,11 @@ describe("CV reader remarks", () => {
 
 describe("stableProfileUrl", () => {
   const long = "x".repeat(300);
-  it("keeps only the candidate's id on Resdex, never the search session", () => {
+  it("sends a Naukri page without its query: the profile ID has its own field", () => {
     const url = `https://resdex.naukri.com/v2/preview/preview?uresid=ABC123&sid=${long}&resultIndex=4&paramString=${long}#top`;
-    expect(stableProfileUrl(url)).toBe("https://resdex.naukri.com/v2/preview/preview?uresid=ABC123");
-  });
-  it("never cuts a value in half: drops the query when even the id is too long", () => {
-    const url = `https://resdex.naukri.com/v2/preview/preview?uresid=${"y".repeat(600)}`;
     expect(stableProfileUrl(url)).toBe("https://resdex.naukri.com/v2/preview/preview");
+    expect(stableProfileUrl("https://resdex.naukri.com/v3/preview?uresid=357d103e40808a342b8d8f22e8d4bb7c5a540d5542100c150702405f540f554b1a0a1702024258580c554a140f156&uniqId=7418ed0377944e8aa937a8c1c6d16882"))
+      .toBe("https://resdex.naukri.com/v3/preview");
   });
   it("leaves other sites' links alone when they fit", () => {
     expect(stableProfileUrl("https://www.linkedin.com/in/someone/?trk=x")).toBe("https://www.linkedin.com/in/someone/?trk=x");

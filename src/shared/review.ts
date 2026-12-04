@@ -56,6 +56,22 @@ export function remarksWithCallList(remarks: string, items: readonly string[], m
   return own ? `${own}\n\n${block}` : block;
 }
 
+/**
+ * Remarks as sent on save. The Remarks box holds only what the recruiter typed: text the panel
+ * found (Naukri recruiter notes, a GitHub bio) and the call list are added after it here, at save
+ * time, and never shown in the box. The recruiter's own text is never cut to fit.
+ */
+export function remarksOnSave(own: string, found: readonly string[], items: readonly string[], max = 2000): string {
+  let out = own.trim();
+  for (const f of found.map((x) => x.trim()).filter(Boolean)) {
+    const room = max - out.length - (out ? 2 : 0);
+    if (room < 20) break;
+    const part = f.length > room ? `${f.slice(0, room - 1).trimEnd()}…` : f;
+    out = out ? `${out}\n\n${part}` : part;
+  }
+  return remarksWithCallList(out, items, max);
+}
+
 export interface SectionCount { id: SectionId; title: string; filled: number; toCheck: number; empty: number }
 
 /** How many visible fields of each section are filled, and how many are flagged to check. */

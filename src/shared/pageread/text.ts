@@ -203,7 +203,7 @@ export function extractProfileId(url: string): string | null {
     const u = new URL(url);
     for (const k of ["resId", "resid", "uresid", "uniqId", "profileId"]) {
       const v = u.searchParams.get(k);
-      if (v && /^[A-Za-z0-9_-]{8,}$/.test(v)) return v;
+      if (v && /^[A-Za-z0-9_-]{8,}$/.test(v)) return v.slice(0, 60);
     }
     if ([...u.searchParams.keys()].some((k) => /sid|flow/i.test(k))) return null;
     return u.pathname.split("/").filter(Boolean).reverse().find((s) => /^[A-Za-z0-9_-]{12,}$/.test(s)) ?? null;

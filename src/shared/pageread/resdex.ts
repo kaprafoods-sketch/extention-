@@ -318,9 +318,9 @@ export function profileIdFromUrl(url: string): { id: string } | { reason: string
   for (const key of PROFILE_ID_KEYS) {
     const v = u.searchParams.get(key)?.trim();
     if (!v) continue;
-    if (v.length > max) return { reason: `longer than the ${max} characters the field holds` };
     if (!/^[A-Za-z0-9_.=-]+$/.test(v)) return { reason: "not a plain ID" };
-    return { id: v };
+    // Resdex's uresid is longer than the field holds: the first characters are kept, as Uhire shows it.
+    return { id: v.slice(0, max) };
   }
   return null;
 }

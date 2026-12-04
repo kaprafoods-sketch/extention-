@@ -326,6 +326,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await shot("08-resdex-read");
   const cvNotesText = await page.locator(".cv-notes").textContent();
   const askItems = await page.locator(".review .ask li").allTextContents();
+  check("the Remarks box stays empty until the recruiter types in it", (await val("remarks")) === "");
   // Keyboard first: Ctrl+Enter saves.
   await page.keyboard.press("Control+Enter");
   await page.waitForSelector(".saved");

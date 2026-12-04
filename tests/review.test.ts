@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyValues } from "../src/shared/fields";
 import {
-  CALL_LIST_HEADING, askOnCallItems, averageSeconds, formatSeconds, remarksWithCallList, sectionCounts,
+  CALL_LIST_HEADING, askOnCallItems, remarksOnSave, averageSeconds, formatSeconds, remarksWithCallList, sectionCounts,
   sectionSummary, splitNotes, todayOnly,
 } from "../src/shared/review";
 
@@ -83,5 +83,18 @@ describe("today's log", () => {
     expect(averageSeconds(list)).toBe(120);
     expect(formatSeconds(125)).toBe("2m 05s");
     expect(formatSeconds(42)).toBe("42s");
+  });
+});
+
+describe("remarksOnSave", () => {
+  it("puts the recruiter's own text first, then what the page offered, then the call list", () => {
+    expect(remarksOnSave("Good fit.", ["Naukri recruiter notes:\nCalled once"], ["CTC split"]))
+      .toBe(`Good fit.\n\nNaukri recruiter notes:\nCalled once\n\n${CALL_LIST_HEADING}\n- CTC split`);
+    expect(remarksOnSave("", [], [])).toBe("");
+    expect(remarksOnSave("  Mine  ", [], [])).toBe("Mine");
+  });
+  it("never cuts the recruiter's own text to fit", () => {
+    const own = "a".repeat(1990);
+    expect(remarksOnSave(own, ["b".repeat(500)], ["c"])).toBe(own);
   });
 });

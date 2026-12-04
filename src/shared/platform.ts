@@ -58,7 +58,6 @@ export function shortUrl(url: string): string {
 }
 
 /** Query keys that name the candidate on Naukri and Resdex. Everything else is search session. */
-const ID_PARAMS = ["uresid", "resid", "resId", "uniqId", "profileId", "uname"];
 const PROFILE_URL_MAX = 500;
 
 /**
@@ -72,12 +71,9 @@ export function stableProfileUrl(url: string): string {
   let u: URL;
   try { u = new URL(url); } catch { return url.length <= PROFILE_URL_MAX ? url : ""; }
   u.hash = "";
-  const naukri = /(^|\.)(naukri|resdex)\.com$/i.test(u.hostname);
-  if (naukri) {
-    const keep = new URLSearchParams();
-    for (const [k, v] of u.searchParams) if (ID_PARAMS.some((p) => p.toLowerCase() === k.toLowerCase())) keep.append(k, v);
-    u.search = keep.toString();
-  }
+  // Naukri and Resdex: the page only, no query. The candidate is saved by their Naukri profile
+  // ID (its own field), so the long encrypted address never ends up in Uhire's remarks or documents.
+  if (/(^|\.)(naukri|resdex)\.com$/i.test(u.hostname)) u.search = "";
   const full = u.toString();
   if (full.length <= PROFILE_URL_MAX) return full;
   u.search = "";

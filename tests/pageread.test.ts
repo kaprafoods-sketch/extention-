@@ -152,10 +152,10 @@ describe("interpretResdex on the real page layouts", () => {
     expect(read({ ...EMPLOYED, url: `${base}?uresid=FAKE000111` }).values.naukriProfileId).toBe("FAKE000111");
     // Search keys are never a profile ID.
     expect(read(EMPLOYED, `${base}?sid=12345678&parentSid=87654321&pFlowId=x1`).values).not.toHaveProperty("naukriProfileId");
-    // Too long for the field: dropped and reported, not cut.
-    const long = read(EMPLOYED, `${base}?resId=${"a".repeat(61)}`);
-    expect(long.values).not.toHaveProperty("naukriProfileId");
-    expect(long.dropped).toContainEqual(expect.objectContaining({ key: "naukriProfileId", reason: expect.stringMatching(/60 characters/) }));
+    // Resdex's uresid runs past the 60 characters the field holds: the first 60 are kept.
+    const uresid = "357d103e40808a342b8d8f22e8d4bb7c5a540d5542100c150702405f540f554b1a0a1702024258580c554a140f156";
+    expect(read(EMPLOYED, `${base}?uresid=${uresid}&uniqId=7418ed0377944e8aa937a8c1c6d16882`).values.naukriProfileId)
+      .toBe("357d103e40808a342b8d8f22e8d4bb7c5a540d5542100c150702405f540f");
     // Another site's address is not read.
     expect(read(EMPLOYED, "https://example.com/?resId=FAKE12345678").values).not.toHaveProperty("naukriProfileId");
   });

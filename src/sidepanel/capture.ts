@@ -13,7 +13,7 @@ import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } fr
 import { isWordFile, readPdf, wordToPdfFile, type PdfFile } from "../shared/pdf";
 import { cvDownload, fromNaukri, readLocalFile } from "../shared/downloads";
 import { wordKind } from "../shared/word";
-import { askOnCallItems, averageSeconds, formatSeconds, remarksWithCallList, sectionCounts, splitNotes, todayOnly } from "../shared/review";
+import { askOnCallItems, averageSeconds, formatSeconds, remarksOnSave, sectionCounts, splitNotes, todayOnly } from "../shared/review";
 
 const GENERATED_SUFFIX = "-generated-from-resdex-profile.pdf";
 const MAKING_PDF = "Making a PDF from the page text…";
@@ -61,6 +61,8 @@ export class CaptureView {
   private flags = new Set<string>();
   /** The panel's own checks on the CV (experience mismatch, career gap, someone else's CV). */
   private checkNotes: string[] = [];
+  /** Text a page offered for Remarks. Kept out of the Remarks box, added only on save. */
+  private pageRemarks: string[] = [];
   /** The recruiter chose to go on without a CV for now. */
   private skipCv = false;
   /** Whether the call list is saved into Remarks (on by default, the recruiter can untick it). */
@@ -277,6 +279,7 @@ export class CaptureView {
     this.dup = "none";
     this.flags = new Set();
     this.checkNotes = [];
+    this.pageRemarks = [];
     this.skipCv = false;
     this.callListToRemarks = true;
     this.startedAt = Date.now();
@@ -449,8 +452,10 @@ export class CaptureView {
       this.reviewBox.append(h("div", { class: "ask" },
         h("div", { class: "ask-head" }, h("strong", {}, `Ask on call (${items.length})`), copy),
         h("ul", {}, ...items.map((i) => h("li", {}, i))),
-        h("label", { class: "ask-keep" }, keep, " Save this list with the candidate, in Remarks")));
+        h("label", { class: "ask-keep" }, keep, " Add this list to Remarks when saving (after your own text)")));
     }
+    if (this.pageRemarks.length) this.reviewBox.append(h("div", { class: "muted found-remarks" },
+      "Notes found on the page (", this.pageRemarks.map((r) => r.split("\n")[0]).join("; "), ") are added to Remarks when saving, after your own text."));
     this.reviewBox.hidden = false;
   }
 
@@ -654,8 +659,12 @@ export class CaptureView {
     this.lastRead = { key: urlKey(forUrl), who };
     this.autoReadKey = urlKey(forUrl);
 
+    // Remarks are the recruiter's to write: what the page offers for them is added on save only.
+    const { remarks: found, ...readValues } = read.values;
+    const foundText = typeof found === "string" ? found.trim() : "";
+    if (foundText && !this.pageRemarks.includes(foundText)) this.pageRemarks.push(foundText);
     const values = this.form.getValues();
-    const filled = mergeIntoEmpty(values, read.values);
+    const filled = mergeIntoEmpty(values, readValues as FormValues);
     for (const key of filled) this.sources[key] = "page";
     this.form.setValues(values);
     this.form.setSources(this.sources);
@@ -1072,7 +1081,7 @@ export class CaptureView {
     // Flags are not blockers: the call list goes with the candidate, in Remarks, unless unticked.
     const callItems = this.callItems();
     const sentCallItems = this.callListToRemarks && (this.wasRead() || !!this.parsed) ? callItems : [];
-    if (sentCallItems.length) values.remarks = remarksWithCallList(String(values.remarks ?? ""), sentCallItems);
+    values.remarks = remarksOnSave(String(values.remarks ?? ""), this.pageRemarks, sentCallItems);
     const { captured, errors } = validateForm(values);
     const count = Object.keys(errors).length;
     if (count) {
