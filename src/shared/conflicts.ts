@@ -33,6 +33,17 @@ export interface Conflict {
   currentSource: FieldSource | null;
 }
 
+/**
+ * Facts the job site states in its own structured fields. A CV reader can only estimate these
+ * (it guessed 6 months of experience where Naukri said 1 year 7 months), so a value the page
+ * gave is kept and the CV's differing value is offered instead. The CV still fills them when the
+ * page had nothing.
+ */
+export const PAGE_WINS: ReadonlySet<string> = new Set([
+  "totalExperienceMonths", "currentCTCFixed", "currentCTCVariable", "currentCTC", "expectedCTC",
+  "noticePeriodDays", "noticePeriodServing", "lastWorkingDay", "dob", "gender", "currentLocation",
+]);
+
 /** Keys the CV never fills directly. */
 const NEVER_FILLED: ReadonlySet<string> = new Set(["email"]);
 /** Keys the CV never challenges. */
@@ -132,6 +143,8 @@ export function resolveConflict(
  *  - empty fields are filled;
  *  - a field the page (or an earlier CV read) filled with something different takes the CV value,
  *    and is listed in `replaced` so the recruiter can put the page value back;
+ *  - except the page's own structured facts (PAGE_WINS): those stay, listed in `kept`, so the
+ *    recruiter can take the CV value instead;
  *  - typed values are never touched, and email is never filled (it stays a suggestion);
  *  - resumeText takes the CV text unless typed, without being listed (it is hidden).
  * Pure: returns new objects.
@@ -140,8 +153,12 @@ export function applyCvPrimary(
   current: FormValues,
   incoming: FormValues,
   sources: Record<string, FieldSource>,
-): { values: FormValues; sources: Record<string, FieldSource>; filled: string[]; replaced: Conflict[] } {
-  const { fill, conflicts } = findConflicts(current, incoming, sources);
+): { values: FormValues; sources: Record<string, FieldSource>; filled: string[]; replaced: Conflict[]; kept: Conflict[] } {
+  const found = findConflicts(current, incoming, sources);
+  const fill = found.fill;
+  // The page's own structured facts stay; the CV's differing value is only offered.
+  const kept = found.conflicts.filter((c) => PAGE_WINS.has(c.key) && c.currentSource === "page");
+  const conflicts = found.conflicts.filter((c) => !kept.includes(c));
   const values = { ...current };
   const next = { ...sources };
   const filled: string[] = [];
@@ -161,7 +178,7 @@ export function applyCvPrimary(
   }
   // A field the CV already filled in an earlier read is not worth listing: the CV replaced itself.
   const replaced = conflicts.filter((c) => c.currentSource !== "cv");
-  return { values, sources: next, filled, replaced };
+  return { values, sources: next, filled, replaced, kept };
 }
 
 /**
@@ -183,4 +200,13 @@ export function restoreReplaced(
     sources: { ...sources, [c.key]: restoredSource },
     applied: true,
   };
+}
+
+/** Takes the CV's value for a field where the page's value was kept. Stale when the field changed since. */
+export function useCvValue(
+  values: FormValues,
+  sources: Record<string, FieldSource>,
+  c: Conflict,
+): { values: FormValues; sources: Record<string, FieldSource>; applied: boolean } {
+  return resolveConflict(values, sources, c, "use");
 }

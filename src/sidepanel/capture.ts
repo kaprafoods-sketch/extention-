@@ -2,15 +2,16 @@
 import { api, type CaptureBody } from "../shared/api";
 import { BODY_MAX_BYTES, EMAIL_CHECK_DEBOUNCE_MS, PORTAL_BASE } from "../shared/config";
 import { fieldsForMessage, mapErrorList } from "../shared/errors";
-import { PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
+import { FIELD_BY_KEY, PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
 import { mergeIntoEmpty, normalizeParsedCv, type Dropped, type ParsedCv } from "../shared/normalize";
-import { applyCvPrimary, restoreReplaced, type Conflict } from "../shared/conflicts";
+import { applyCvPrimary, restoreReplaced, useCvValue, type Conflict } from "../shared/conflicts";
+import { careerGapNote, experienceMismatchNote, formatMonths } from "../shared/checks";
 import { candidateIdentity, sameCandidate, type Identity } from "../shared/identity";
-import { textToPdf } from "../shared/textpdf";
+import { GENERATED_LABEL, textToPdf } from "../shared/textpdf";
 import { profileToMarkdown } from "../shared/export/markdown";
 import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
 import { readPdf, type PdfFile } from "../shared/pdf";
-import { detectPlatform, shortUrl, urlKey } from "../shared/platform";
+import { detectPlatform, shortUrl, stableProfileUrl, urlKey } from "../shared/platform";
 import { deleteDraft, getDraft, saveDraft, type FieldSource } from "../shared/storage";
 import { formatBytes, isValidEmail } from "../shared/util";
 import { validateForm, type FieldErrors } from "../shared/validate";
@@ -219,7 +220,9 @@ export class CaptureView {
     clear(this.form.slot("email"));
 
     const draft = url ? await getDraft(urlKey(url)) : null;
-    this.platform = draft?.platform ?? detectPlatform(url);
+    // An old draft may say "other" for a page now recognised (Resdex was once missed).
+    const detected = detectPlatform(url);
+    this.platform = draft?.platform && draft.platform !== "other" ? draft.platform : detected;
     this.sources = draft?.sources ?? {};
     this.form.setValues(draft?.values ?? emptyValues());
     this.form.setErrors({});
@@ -438,6 +441,11 @@ export class CaptureView {
       : "Nothing new to fill from this page." });
     this.pageNotesList = read.notes;
     this.pageDropped = read.dropped;
+    // A Naukri profile was read, so the source is not "other", whatever the address looked like.
+    if (this.platform === "other") {
+      this.platform = "resdex";
+      this.platformSelect.value = this.platform;
+    }
     this.renderDropped(this.pageNotes, read.dropped, "this page", read.notes);
     if (filled.includes("email")) {
       this.exists = null;
@@ -506,8 +514,8 @@ export class CaptureView {
   private async useResdexCv(cvText: string, pageValues: FormValues): Promise<void> {
     const name = [pageValues.firstName, pageValues.lastName].map((v) => String(v ?? "").trim()).filter(Boolean).join(" ");
     const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "candidate";
-    const pdf = textToPdf(cvText, name ? `${name} CV` : "CV");
-    await this.attach(new File([pdf], `${slug}-resdex-cv.pdf`, { type: "application/pdf" }));
+    const pdf = textToPdf(cvText, `${GENERATED_LABEL}${name ? ` - ${name}` : ""}`, name);
+    await this.attach(new File([pdf], `${slug}-generated-from-resdex-profile.pdf`, { type: "application/pdf" }));
   }
 
   /** This page shows someone other than the candidate in this form. */
@@ -591,7 +599,7 @@ export class CaptureView {
       return this.renderCv({ text: res.message, bad: true });
     }
     this.parsed = res.data.parsed ?? {};
-    const { values: incoming, dropped, emailSuggestion } = normalizeParsedCv(this.parsed);
+    const { values: incoming, dropped, emailSuggestion, remarksSuggestion } = normalizeParsedCv(this.parsed);
     const applied = applyCvPrimary(this.form.getValues(), incoming, this.sources);
     this.sources = applied.sources;
     this.form.setValues(applied.values);
@@ -607,6 +615,14 @@ export class CaptureView {
     this.renderCv({ text: parts.length ? `${parts.join(" ")} Check them before saving.` : "Nothing new to fill from this CV." });
     this.renderCvNotes(dropped, emailSuggestion);
     this.renderReplaced(applied.replaced);
+    this.renderKept(applied.kept);
+    const checks = [
+      applied.kept.some((c) => c.key === "totalExperienceMonths") ? null
+        : experienceMismatchNote(this.sources.totalExperienceMonths === "page" ? applied.values.totalExperienceMonths : null, incoming.totalExperienceMonths),
+      careerGapNote(applied.values),
+    ].filter((n): n is string => !!n);
+    for (const n of checks) this.cvNotes.append(h("div", { class: "notice warn" }, n));
+    if (remarksSuggestion) this.renderRemarksSuggestion(remarksSuggestion);
     // A note asking for the phone no longer applies once the CV gave one.
     if (String(applied.values.primaryMobile ?? "").trim()) {
       const notes = this.pageNotesList.filter((n) => !/^(Phone not revealed|No phone number)/.test(n));
@@ -621,7 +637,7 @@ export class CaptureView {
   /** Page values the CV replaced (the CV is the primary source). The recruiter can put each one back. */
   private renderReplaced(replaced: Conflict[]): void {
     if (!replaced.length) return;
-    const show = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v));
+
     const list = h("ul", { class: "conflicts" });
     for (const c of replaced) {
       const row = h("li", {});
@@ -634,7 +650,7 @@ export class CaptureView {
         this.scheduleDraft();
         fill(row, h("span", { class: "muted" }, `${c.label}: page value put back.`));
       };
-      fill(row, h("strong", {}, `${c.label}: `), `now "${show(c.incoming)}" from the CV, the page said "${show(c.current)}" `,
+      fill(row, h("strong", {}, `${c.label}: `), `now "${showValue(c.key, c.incoming)}" from the CV, the page said "${showValue(c.key, c.current)}" `,
         h("button", { type: "button", class: "btn link", onclick: usePage }, "Use page value"));
       list.append(row);
     }
@@ -644,6 +660,46 @@ export class CaptureView {
       `The CV and the page give a different ${identity.join(" and ")}. Check this is the right candidate's CV before saving.`));
     this.cvNotes.append(h("details", { class: "notice warn conflict-box", open: true },
       h("summary", {}, `The CV and the page disagree on ${replaced.length} field${replaced.length === 1 ? "" : "s"}. The CV was used.`), list));
+  }
+
+  /** Page facts kept over a differing CV value (see PAGE_WINS). The recruiter can take the CV's. */
+  private renderKept(kept: Conflict[]): void {
+    if (!kept.length) return;
+
+    const list = h("ul", { class: "conflicts" });
+    for (const c of kept) {
+      const row = h("li", {});
+      const useCv = () => {
+        const res = useCvValue(this.form.getValues(), this.sources, c);
+        if (!res.applied) return fill(row, h("span", { class: "muted" }, `${c.label}: changed since, left as it is.`));
+        this.form.setValue(c.key, res.values[c.key]!);
+        this.sources = res.sources;
+        this.form.setSources(this.sources);
+        this.scheduleDraft();
+        fill(row, h("span", { class: "muted" }, `${c.label}: CV value used.`));
+      };
+      fill(row, h("strong", {}, `${c.label}: `), `kept "${showValue(c.key, c.current)}" from the page, the CV reader said "${showValue(c.key, c.incoming)}" `,
+        h("button", { type: "button", class: "btn link", onclick: useCv }, "Use CV value"));
+      list.append(row);
+    }
+    this.cvNotes.append(h("details", { class: "notice warn conflict-box", open: true },
+      h("summary", {}, `The page's own value was kept for ${kept.length} field${kept.length === 1 ? "" : "s"} the CV reader read differently.`), list));
+  }
+
+  /** The CV reader's summary is its own words, so it is offered, not filled. */
+  private renderRemarksSuggestion(text: string): void {
+    const box = h("details", { class: "notice suggestion" });
+    const use = () => {
+      const cur = String(this.form.getValues().remarks ?? "").trim();
+      const next = cur ? `${cur}\n\n${text}` : text;
+      this.form.setValue("remarks", next.slice(0, 2000));
+      this.onFieldInput("remarks");
+      fill(box, h("span", { class: "muted" }, "Added to Remarks. Check it against the CV before saving."));
+    };
+    fill(box, h("summary", {}, "Suggested remarks from the CV reader (not filled)"),
+      h("p", { class: "wrap" }, text),
+      h("button", { type: "button", class: "btn link", onclick: use }, "Add to Remarks"));
+    this.cvNotes.append(box);
   }
 
   private renderCvNotes(dropped: Dropped[], emailSuggestion: string | null): void {
@@ -679,7 +735,7 @@ export class CaptureView {
     }
     const body: CaptureBody = {
       platform: this.platform,
-      profileUrl: this.profileUrl.slice(0, 500),
+      profileUrl: stableProfileUrl(this.profileUrl),
       captured,
       fieldSources,
       ...(this.pdf ? { resumePdfBase64: this.pdf.base64, resumeFilename: this.pdf.name } : {}),
@@ -762,4 +818,11 @@ function openPortal(path: string): void {
   // Only ever open a path on the Uhire portal, whatever the server sends back.
   if (!path.startsWith("/") || path.startsWith("//")) return;
   void chrome.tabs.create({ url: PORTAL_BASE + path });
+}
+
+/** A form value as a recruiter reads it: durations in years and months, lists comma separated. */
+function showValue(key: string, v: unknown): string {
+  if (Array.isArray(v)) return v.join(", ");
+  if (FIELD_BY_KEY.get(key)?.kind === "duration" && String(v).trim() !== "" && Number.isFinite(Number(v))) return formatMonths(Number(v));
+  return String(v);
 }

@@ -21,6 +21,8 @@ export interface NormalizedCv {
   values: FormValues;         // only keys that survived
   dropped: Dropped[];
   emailSuggestion: string | null;
+  /** The CV reader's own remarks, offered for the recruiter to check, never filled. */
+  remarksSuggestion: string | null;
 }
 
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -146,7 +148,9 @@ export function normalizeValues(raw: Record<string, unknown>, now: Date = new Da
 export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): NormalizedCv {
   // The parser gives experience in years; the form keeps whole months.
   // The CV never fills email directly (it is offered as a suggestion below), whatever the parser sends.
-  const { email: _ignored, ...rest } = parsed;
+  // Remarks the CV reader writes are its own summary, not the CV's words (it once turned
+  // "CFA Level 1 passed" into "CFA and FRM"), so they are only offered, never filled.
+  const { email: _ignored, remarks: aiRemarks, ...rest } = parsed;
   const raw: Record<string, unknown> = {
     ...rest,
     totalExperienceMonths: yearsToMonths(parsed.totalExperienceYears),
@@ -157,7 +161,8 @@ export function normalizeParsedCv(parsed: ParsedCv, now: Date = new Date()): Nor
   const resumeText = typeof parsed.resumeText === "string" ? parsed.resumeText.trim() : "";
   if (resumeText) values.resumeText = resumeText.slice(0, RESUME_TEXT_MAX);
 
-  return { values, dropped, emailSuggestion: resumeText ? findEmail(resumeText) : null };
+  const remarksSuggestion = typeof aiRemarks === "string" && aiRemarks.trim() ? aiRemarks.trim().slice(0, 2000) : null;
+  return { values, dropped, emailSuggestion: resumeText ? findEmail(resumeText) : null, remarksSuggestion };
 }
 
 /** Fills only the fields the recruiter has left empty. Returns the keys it filled. */

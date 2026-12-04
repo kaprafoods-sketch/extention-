@@ -26,7 +26,8 @@ const PARSED = {
 // What the fake parser returns for the CV text on the employed Resdex fixture (iframe#cv-iframe).
 const PARSED_ANANYA = {
   firstName: "Ananya", lastName: "Kulkarni", email: "ananya.k@example.com", primaryMobile: "9812345678", dob: null,
-  skills: ["SQL", "Python", "Power BI", "Tableau", "Advanced Excel", "Credit Risk"], totalExperienceYears: 4.5,
+  skills: ["SQL", "Python", "Power BI", "Tableau", "Advanced Excel", "Credit Risk"], totalExperienceYears: 1.5,
+  remarks: "AI summary: holds CFA and FRM.",
   currentCompany: "Northwind Analytics", currentDesignation: "Senior Data Analyst",
   ugDegree: "BBA", ugInstitute: "Sample College of Commerce, Pune", ugYearOfPassing: 2019,
   pgDegree: "MBA", pgSpecialization: "Finance", pgInstitute: "Example Institute of Management", pgYearOfPassing: 2021,
@@ -252,7 +253,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   const val = (k) => input(k).inputValue();
   // The attached CV (text in iframe#cv-iframe) is turned into a PDF and read straight away.
   await page.waitForFunction(() => /from the CV|Nothing new to fill from this CV/.test(document.querySelector(".cv > .ok")?.textContent || ""));
-  check("attached CV read from the Resdex frame and scanned with no click", (await page.textContent(".cv-name")).includes("ananya-kulkarni-resdex-cv.pdf")
+  check("attached CV read from the Resdex frame and scanned with no click", (await page.textContent(".cv-name")).includes("ananya-kulkarni-generated-from-resdex-profile.pdf")
     && state.calls.includes("POST /api/v1/ext/parse-cv"), await page.textContent(".cv"));
   check("CV fills what the page lacks (mobile, UG degree)", (await val("primaryMobile")) === "9812345678" && (await field("primaryMobile").textContent()).includes("from CV")
     && (await val("ugDegree")) === "BBA");
@@ -283,15 +284,21 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && mdText.includes("To confirm on the call"), dl.suggestedFilename());
   await page.locator(".page-notes summary").click();
   await shot("08-resdex-read");
+  const cvNotesText = await page.locator(".cv-notes").textContent();
   await save.click();
   await page.waitForSelector(".saved");
   const fromPage = state.captures.at(-1);
   check("saved with platform resdex and page sources", fromPage.platform === "resdex" && fromPage.profileUrl.startsWith("https://resdex.naukri.com/v3/preview")
     && fromPage.fieldSources.lastName === "page" && fromPage.fieldSources.currentCTC === "page" && fromPage.captured.totalExperienceMonths === 54
     && fromPage.captured.currentCTC === 3 && fromPage.captured.pgDegree === "MBA / PGDM" && !("category" in fromPage.captured)
-    && fromPage.fieldSources.primaryMobile === "cv" && fromPage.resumeFilename === "ananya-kulkarni-resdex-cv.pdf"
+    && fromPage.fieldSources.primaryMobile === "cv" && fromPage.resumeFilename === "ananya-kulkarni-generated-from-resdex-profile.pdf"
     && Buffer.from(fromPage.resumePdfBase64, "base64").toString("latin1").includes("(ANANYA KULKARNI) Tj"),
     JSON.stringify(fromPage.fieldSources).slice(0, 90));
+  check("CV reader's experience estimate does not replace Naukri's, and is offered", fromPage.fieldSources.totalExperienceMonths === "page"
+    && cvNotesText.includes("Use CV value") && cvNotesText.includes("kept \"4y 6m\" from the page, the CV reader said \"1y 6m\""));
+  check("CV reader's remarks are offered, not saved", !String(fromPage.captured.remarks ?? "").includes("CFA and FRM")
+    && cvNotesText.includes("Suggested remarks from the CV reader"));
+  check("stored link keeps no search session and no fragment", fromPage.profileUrl === "https://resdex.naukri.com/v3/preview", fromPage.profileUrl);
   await page.click(".saved .btn.secondary");
   await page.waitForSelector(".page-read:not([hidden]) .btn");
 
@@ -331,7 +338,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("the read button captures the page the tab is on, no dead end", !(await page.textContent(".page-read")).includes("Go back"));
   await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") === "Ananya");
   check("CV not loaded yet at first read", (await page.locator(".cv-name").count()) === 0);
-  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("resdex-cv.pdf"), null, { timeout: 12000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("generated-from-resdex-profile.pdf"), null, { timeout: 12000 }).catch(() => {});
   check("lazy loaded CV picked up once it appears", (await page.locator(".cv-name").count()) === 1);
   await page.waitForSelector(".cv > .ok");
 
