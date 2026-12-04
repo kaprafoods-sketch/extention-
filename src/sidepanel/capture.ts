@@ -13,13 +13,14 @@ import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } fr
 import { isWordFile, readPdf, wordToPdfFile, type PdfFile } from "../shared/pdf";
 import { cvDownload, fromNaukri, readLocalFile } from "../shared/downloads";
 import { wordKind } from "../shared/word";
+import { askOnCallItems, averageSeconds, formatSeconds, remarksWithCallList, sectionCounts, splitNotes, todayOnly } from "../shared/review";
 
 const GENERATED_SUFFIX = "-generated-from-resdex-profile.pdf";
 const MAKING_PDF = "Making a PDF from the page text…";
 /** A finished download older than this is not offered (it is probably someone else's CV). */
 const DOWNLOAD_FRESH_MS = 5 * 60 * 1000;
 import { detectPlatform, shortUrl, stableProfileUrl, urlKey } from "../shared/platform";
-import { deleteDraft, getDraft, saveDraft, type FieldSource } from "../shared/storage";
+import { addTodayEntry, deleteDraft, getDraft, getTodayLog, saveDraft, type FieldSource } from "../shared/storage";
 import { formatBytes, isValidEmail } from "../shared/util";
 import { validateForm, type FieldErrors } from "../shared/validate";
 import { clear, fill, h } from "./dom";
@@ -56,6 +57,19 @@ export class CaptureView {
   private autoReadKey = "";
   private pageNotesList: string[] = [];
   private pageDropped: Dropped[] = [];
+  /** Fields where the page and the CV differ: the only fields that carry a badge. */
+  private flags = new Set<string>();
+  /** The panel's own checks on the CV (experience mismatch, career gap, someone else's CV). */
+  private checkNotes: string[] = [];
+  /** The recruiter chose to go on without a CV for now. */
+  private skipCv = false;
+  /** Whether the call list is saved into Remarks (on by default, the recruiter can untick it). */
+  private callListToRemarks = true;
+  /** Where the duplicate check stands, for the banner at the top. */
+  private dup: "none" | "checking" | "new" | "exists" | "failed" = "none";
+  /** When this form was started, to time the capture. */
+  private startedAt = Date.now();
+  private overviewTimer = 0;
 
   private form = new FormView((key) => this.onFieldInput(key));
   private platformSelect = h("select", { class: "platform", "aria-label": "Source", onchange: () => this.onPlatformChange() },
@@ -71,6 +85,10 @@ export class CaptureView {
   private footNote = h("div", { class: "foot-note" });
   private mdBtn = h("button", { type: "button", class: "btn link", onclick: () => this.downloadMarkdown() }, "Download as Markdown");
   private body = h("div", { class: "capture" });
+  private stepsNav = h("nav", { class: "steps", "aria-label": "Capture steps" });
+  private readyBox = h("div", { class: "ready" });
+  private reviewBox = h("div", { class: "review" });
+  private draftNote = h("div", { class: "draft-note" });
   private fileInput = h("input", { type: "file", accept: "application/pdf,.pdf,.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document", hidden: true, onchange: () => {
     const f = this.fileInput.files?.[0];
     this.fileInput.value = "";
@@ -79,7 +97,8 @@ export class CaptureView {
 
   private tabListeners: (() => void)[] = [];
 
-  constructor(private root: HTMLElement, private token: string, private onUnpaired: (message: string) => void) {}
+  constructor(private root: HTMLElement, private token: string, private onUnpaired: (message: string) => void,
+    private onSaved: () => void = () => {}) {}
 
   async start(): Promise<void> {
     this.root.replaceChildren(this.body);
@@ -89,6 +108,17 @@ export class CaptureView {
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", flush);
     this.tabListeners.push(() => window.removeEventListener("pagehide", flush), () => document.removeEventListener("visibilitychange", flush));
+    // Keyboard first: Ctrl+Enter (Cmd+Enter) saves, Alt+Shift+C reads the page again.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void this.save(); }
+      else if (e.altKey && e.shiftKey && e.code === "KeyC") { e.preventDefault(); this.captureShortcut(); }
+    };
+    document.addEventListener("keydown", onKey);
+    this.tabListeners.push(() => document.removeEventListener("keydown", onKey));
+    // The same shortcut pressed on the Naukri page itself reaches the panel through the background.
+    const onMessage = (m: unknown) => { if ((m as { type?: string })?.type === "capture-shortcut") this.captureShortcut(); };
+    chrome.runtime.onMessage.addListener(onMessage);
+    this.tabListeners.push(() => chrome.runtime.onMessage.removeListener(onMessage));
     this.fileAccess = await chrome.extension.isAllowedFileSchemeAccess();
     await this.watchTabs();
     this.watchDownloads();
@@ -107,12 +137,15 @@ export class CaptureView {
 
   private renderForm(): void {
     this.body.replaceChildren(
+      this.stepsNav,
       h("div", { class: "source-row" }, h("label", { class: "sr" }, "Source"), this.platformSelect, this.pageLabel),
       this.movedBar,
-      // The CV comes first on a profile: step 1 is downloading it.
-      this.pageBox, this.cvBox, this.pageNotes, this.cvNotes, this.fileInput,
+      // Who this is and whether Uhire has them, then the CV, then only what needs a decision.
+      this.readyBox, this.pageBox, this.cvBox, this.pageNotes, this.cvNotes, this.reviewBox, this.fileInput,
       this.form.el,
-      h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote, this.mdBtn),
+      h("div", { class: "footer" }, this.topError, this.saveBtn,
+        h("div", { class: "save-hint" }, "Ctrl+Enter saves. Only real blockers stop a save; flags go with the candidate."),
+        this.footNote, h("div", { class: "foot-row" }, this.draftNote, this.mdBtn)),
     );
     this.renderCv();
     this.renderPageBox();
@@ -141,8 +174,11 @@ export class CaptureView {
     clear(this.cvBox);
     const pick = () => this.fileInput.click();
     const naukri = !!readableOrigin(this.profileUrl);
-    if (!this.pdf && naukri) this.cvBox.append(this.downloadStep(working));
-    if (!this.pdf) {
+    if (!this.pdf && naukri && this.skipCv) {
+      this.cvBox.append(h("div", { class: "cv-skipped" }, "CV skipped for now. ",
+        h("button", { type: "button", class: "btn link", onclick: () => { this.skipCv = false; this.renderCv(); this.renderOverview(); } }, "Get the CV after all")));
+    } else if (!this.pdf && naukri) this.cvBox.append(this.downloadStep(working));
+    if (!this.pdf && !(naukri && this.skipCv)) {
       const drop = h("button", { type: "button", class: naukri ? "dropzone small" : "dropzone", onclick: pick },
         h("strong", {}, naukri ? "Or attach a CV file yourself" : "Attach CV (PDF or Word)"), h("span", {}, "Drop it here or click to choose"));
       drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
@@ -154,7 +190,7 @@ export class CaptureView {
         if (f) void this.attach(f);
       });
       this.cvBox.append(drop);
-    } else {
+    } else if (this.pdf) {
       this.cvBox.append(h("div", { class: "cv-file" },
         h("div", { class: "cv-name" }, h("strong", {}, this.pdf.name), h("span", { class: "muted" }, formatBytes(this.pdf.bytes))),
         h("div", { class: "cv-actions" },
@@ -211,6 +247,14 @@ export class CaptureView {
    * draft for its page. Only when they typed something does the panel ask first.
    */
   private onTabChanged(): void {
+    // On the Saved screen: the next Naukri profile opened starts a new capture by itself. Other
+    // tabs (Uhire itself, after Open in Uhire) leave the Saved screen as it is.
+    if (!this.body.contains(this.form.el)) {
+      if (this.busy || !readableOrigin(this.tabUrl)) return;
+      this.renderForm();
+      void this.loadPage(this.tabUrl);
+      return;
+    }
     if (urlKey(this.tabUrl) === urlKey(this.profileUrl)) { this.movedBar.hidden = true; this.renderPageBox(this.pageMsg); return; }
     if (this.busy) return;
     if (!this.hasTyped()) { void this.loadPage(this.tabUrl); return; }
@@ -230,6 +274,14 @@ export class CaptureView {
     this.convertedFrom = null;
     this.parsed = null;
     this.exists = null;
+    this.dup = "none";
+    this.flags = new Set();
+    this.checkNotes = [];
+    this.skipCv = false;
+    this.callListToRemarks = true;
+    this.startedAt = Date.now();
+    this.form.setFlags([]);
+    this.form.openAll();
     this.movedBar.hidden = true;
     this.topError.hidden = true;
     clear(this.cvNotes);
@@ -255,6 +307,7 @@ export class CaptureView {
     this.renderPageBox();
     this.refreshSave();
     this.scheduleEmailCheck(0);
+    this.renderOverview();
     void this.autoRead();
   }
 
@@ -269,6 +322,150 @@ export class CaptureView {
     const allowed = await chrome.permissions.contains({ origins: [origin] }).catch(() => false);
     if (!allowed || this.disposed || urlKey(this.profileUrl) !== key) return;
     await this.readPageNow(true);
+  }
+
+  // ---- overview: steps, who this is, what to check, what to ask ---------------------------
+
+  private scheduleOverview(): void {
+    clearTimeout(this.overviewTimer);
+    this.overviewTimer = window.setTimeout(() => this.renderOverview(), 150);
+  }
+
+  /** A field the recruiter has decided on: its flag goes. */
+  private decided(key: string): void {
+    if (!this.flags.delete(key)) return;
+    this.form.setFlags(this.flags);
+    this.renderOverview();
+  }
+
+  private isProfile(): boolean {
+    return !!readableOrigin(this.profileUrl);
+  }
+
+  private wasRead(): boolean {
+    return this.autoReadKey === urlKey(this.profileUrl) && !!this.profileUrl;
+  }
+
+  private callItems(): string[] {
+    const { askOnCall } = splitNotes(this.pageNotesList);
+    return askOnCallItems(this.form.getValues(), [...askOnCall, ...this.checkNotes]);
+  }
+
+  private renderOverview(): void {
+    clearTimeout(this.overviewTimer);
+    if (this.disposed) return;
+    this.renderSteps();
+    this.renderReady();
+    this.renderReview();
+    this.draftNote.textContent = this.profileUrl && this.isDirty() ? "Draft kept for this profile" : "";
+  }
+
+  /** Page read, CV, Review, Save: where this capture is. Each step scrolls to its part. */
+  private renderSteps(): void {
+    const profile = this.isProfile();
+    this.stepsNav.hidden = !profile;
+    if (!profile) return clear(this.stepsNav);
+    const read = this.wasRead();
+    const cv = !!this.pdf || this.skipCv;
+    const toCheck = this.flags.size;
+    const steps: [string, boolean, HTMLElement][] = [
+      ["Page read", read, this.pageBox],
+      ["CV", cv, this.cvBox],
+      [toCheck ? `Review (${toCheck})` : "Review", read && cv && !toCheck, this.reviewBox],
+      ["Save", false, this.saveBtn],
+    ];
+    const current = steps.findIndex(([, done]) => !done);
+    fill(this.stepsNav, ...steps.map(([label, done, target], i) =>
+      h("button", { type: "button", class: `step${done ? " done" : ""}${i === current ? " current" : ""}`,
+        "aria-current": i === current ? "step" : undefined, onclick: () => target.scrollIntoView({ block: "start", behavior: "smooth" }) },
+        done ? `✓ ${label}` : label)));
+  }
+
+  /** Who this is, whether Uhire has them, and what to do on the page before capturing. */
+  private renderReady(): void {
+    clear(this.readyBox);
+    const v = this.form.getValues();
+    const str = (k: string) => String(v[k] ?? "").trim();
+    const name = [str("firstName"), str("lastName")].filter(Boolean).join(" ");
+    const email = str("email");
+
+    // Duplicate check. The API checks by email only, so the banner says exactly that.
+    const banner =
+      this.dup === "exists" ? h("div", { class: "dup exists", role: "status" },
+        h("strong", {}, "Already in Uhire."), " This email is on a candidate in Uhire, so it will not be saved again. ",
+        this.exists?.path ? this.portalLink(this.exists.path, "Open in Uhire") : null)
+      : this.dup === "new" ? h("div", { class: "dup new", role: "status" }, h("strong", {}, "✓ New to Uhire."), ` No candidate with ${email}.`)
+      : this.dup === "checking" ? h("div", { class: "dup", role: "status" }, "Checking Uhire for this email…")
+      : this.dup === "failed" ? h("div", { class: "dup", role: "status" }, "Could not check Uhire right now. Saving still refuses a duplicate.")
+      : name ? h("div", { class: "dup", role: "status" }, "No email yet, so Uhire cannot be checked for a duplicate.")
+      : null;
+
+    const card = name ? h("div", { class: "summary-card" },
+      h("div", { class: "sc-name" }, name),
+      str("currentDesignation") || str("currentCompany")
+        ? h("div", { class: "sc-role" }, [str("currentDesignation"), str("currentCompany")].filter(Boolean).join(" · ")) : null,
+      h("dl", { class: "sc-facts" },
+        ...fact("Experience", str("totalExperienceMonths") ? formatMonths(Number(str("totalExperienceMonths"))) : ""),
+        ...fact("Location", str("currentLocation")),
+        ...fact("Current CTC", str("currentCTC") ? `${str("currentCTC")} LPA` : ""),
+        ...fact("Notice", v.noticePeriodServing === "true" ? `Serving${str("noticePeriodDays") ? `, ${str("noticePeriodDays")} days` : ""}`
+          : str("noticePeriodDays") ? `${str("noticePeriodDays")} days` : "")),
+      skillChips(Array.isArray(v.skills) ? v.skills : [])) : null;
+
+    const { beforeCapture } = this.isProfile() ? splitNotes(this.pageNotesList) : { beforeCapture: [] };
+    const before = beforeCapture.length ? h("div", { class: "before" },
+      h("h2", {}, "Before you capture"),
+      ...beforeCapture.map((n) => h("div", { class: "flag-note" }, n)),
+      h("button", { type: "button", class: "btn secondary small", disabled: this.busy, onclick: () => this.readPage() },
+        "Done, read the page again"),
+      h("span", { class: "muted kbd-hint" }, " or press Alt+Shift+C")) : null;
+
+    if (banner) this.readyBox.append(banner);
+    if (card) this.readyBox.append(card);
+    if (before) this.readyBox.append(before);
+    this.readyBox.hidden = !this.readyBox.childElementCount;
+  }
+
+  /** Review by exception: how many decisions are left, and the list to ask on the call. */
+  private renderReview(): void {
+    clear(this.reviewBox);
+    const v = this.form.getValues();
+    const anything = this.wasRead() || !!this.parsed;
+    if (!anything) { this.reviewBox.hidden = true; return; }
+    const counts = sectionCounts(v, this.flags);
+    const filled = counts.reduce((a, c) => a + c.filled, 0);
+    const toCheck = this.flags.size;
+    this.reviewBox.append(h("div", { class: "review-head" },
+      h("strong", {}, toCheck ? `${toCheck} to check` : "Nothing to check"),
+      h("span", { class: "muted" }, toCheck ? `${filled} fields filled. Fields marked "to check" differ between the page and the CV.`
+        : `${filled} fields filled${this.parsed && this.wasRead() ? ", page and CV agree" : ""}.`)));
+
+    const items = this.callItems();
+    if (items.length) {
+      const copy = h("button", { type: "button", class: "btn secondary small", onclick: () => {
+        void navigator.clipboard.writeText(items.map((i) => `- ${i}`).join("\n")).then(() => { copy.textContent = "Copied"; });
+      } }, "Copy");
+      const keep = h("input", { type: "checkbox", checked: this.callListToRemarks, onchange: () => { this.callListToRemarks = keep.checked; } });
+      this.reviewBox.append(h("div", { class: "ask" },
+        h("div", { class: "ask-head" }, h("strong", {}, `Ask on call (${items.length})`), copy),
+        h("ul", {}, ...items.map((i) => h("li", {}, i))),
+        h("label", { class: "ask-keep" }, keep, " Save this list with the candidate, in Remarks")));
+    }
+    this.reviewBox.hidden = false;
+  }
+
+  /** Alt+Shift+C: capture the profile on screen (read it again, so a revealed phone is picked up). */
+  private captureShortcut(): void {
+    if (this.busy) return;
+    const moved = urlKey(this.tabUrl) !== urlKey(this.profileUrl);
+    const origin = readableOrigin(moved ? this.tabUrl : this.profileUrl);
+    if (!origin) return;
+    // No click here, so Chrome cannot ask: this only works once reading is allowed.
+    void chrome.permissions.contains({ origins: [origin] }).then(async (ok) => {
+      if (!ok) return this.renderPageBox({ text: "Click Read this page once to allow reading Naukri pages. After that Alt+Shift+C works.", bad: true });
+      if (moved) { if (!this.hasTyped()) { this.autoReadKey = ""; await this.loadPage(this.tabUrl); } return; }
+      await this.readPageNow(false);
+    });
   }
 
   // ---- drafts ---------------------------------------------------------------------------
@@ -295,8 +492,11 @@ export class CaptureView {
     this.sources[key] = "typed";
     this.form.setSources(this.sources);
     this.topError.hidden = true;
+    if (this.flags.delete(key)) this.form.setFlags(this.flags);
+    this.scheduleOverview();
     if (key === "email") {
       this.exists = null;
+      this.dup = "none";
       clear(this.form.slot("email"));
       this.refreshSave();
       this.scheduleEmailCheck(EMAIL_CHECK_DEBOUNCE_MS);
@@ -323,20 +523,29 @@ export class CaptureView {
     const ctrl = (this.emailCheck = new AbortController());
     const slot = this.form.slot("email");
     slot.replaceChildren(h("span", { class: "muted" }, "Checking Uhire…"));
+    this.dup = "checking";
+    this.renderOverview();
     const res = await api.candidateExists(this.token, email, ctrl.signal);
     if (ctrl.signal.aborted || this.disposed) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
       // Not fatal: saving still refuses a duplicate with a 409.
       slot.replaceChildren(h("span", { class: "muted" }, "Could not check for duplicates right now."));
-      return;
+      this.dup = "failed";
+      return this.renderOverview();
     }
     if (res.data.exists) this.showExists({ path: res.data.path });
-    else slot.replaceChildren(h("span", { class: "ok" }, "New to Uhire"));
+    else {
+      slot.replaceChildren(h("span", { class: "ok" }, "New to Uhire"));
+      this.dup = "new";
+      this.renderOverview();
+    }
   }
 
   private showExists(exists: { path?: string }): void {
     this.exists = exists;
+    this.dup = "exists";
+    this.renderOverview();
     fill(this.form.slot("email"),
       h("span", { class: "error" }, "Already in Uhire. "),
       exists.path ? this.portalLink(exists.path, "Open in Uhire") : null);
@@ -463,7 +672,8 @@ export class CaptureView {
       this.platform = "resdex";
       this.platformSelect.value = this.platform;
     }
-    this.renderDropped(this.pageNotes, read.dropped, "this page", read.notes);
+    this.renderDropped(this.pageNotes, read.dropped, "this page");
+    this.renderOverview();
     if (filled.includes("email")) {
       this.exists = null;
       clear(this.form.slot("email"));
@@ -587,7 +797,10 @@ export class CaptureView {
       h("div", { class: "cv-step-alt" }, "No CV file on Resdex? ",
         h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getCv() },
           working === MAKING_PDF ? MAKING_PDF : "Use the CV text from the page instead"),
-        h("span", { class: "muted" }, " (makes a PDF from it, marked as not the original)")));
+        h("span", { class: "muted" }, " (makes a PDF from it, marked as not the original)")),
+      h("div", { class: "cv-step-alt" },
+        h("button", { type: "button", class: "btn link", onclick: () => { this.skipCv = true; this.renderCv(); this.renderOverview(); } }, "Skip CV for now"),
+        h("span", { class: "muted" }, " (save the candidate without one, upload it in Uhire later)")));
   }
 
   private pdfIsGenerated(): boolean {
@@ -666,6 +879,7 @@ export class CaptureView {
     clear(this.cvNotes);
     this.renderCv();
     this.renderPageBox(this.pageMsg);
+    this.renderOverview();
     this.scheduleDraft();
     // The CV is the primary source, so it is read as soon as it is attached.
     await this.parse();
@@ -674,6 +888,10 @@ export class CaptureView {
   private removePdf(): void {
     this.pdf = null;
     this.parsed = null;
+    this.checkNotes = [];
+    this.flags = new Set();
+    this.form.setFlags([]);
+    this.renderOverview();
     clear(this.cvNotes);
     this.renderCv();
     this.renderPageBox(this.pageMsg);
@@ -715,16 +933,18 @@ export class CaptureView {
         : experienceMismatchNote(this.sources.totalExperienceMonths === "page" ? applied.values.totalExperienceMonths : null, incoming.totalExperienceMonths),
       careerGapNote(applied.values),
     ].filter((n): n is string => !!n);
-    for (const n of checks) this.cvNotes.append(h("div", { class: "notice warn" }, n));
+    // The panel's own checks are questions for the candidate: they go on the call list.
+    this.checkNotes = checks;
     if (remarksSuggestion) this.renderRemarksSuggestion(remarksSuggestion);
     // A note asking for the phone no longer applies once the CV gave one.
     if (String(applied.values.primaryMobile ?? "").trim()) {
       const notes = this.pageNotesList.filter((n) => !/^(Phone not revealed|No phone number)/.test(n));
-      if (notes.length !== this.pageNotesList.length) {
-        this.pageNotesList = notes;
-        this.renderDropped(this.pageNotes, this.pageDropped, "this page", notes);
-      }
+      if (notes.length !== this.pageNotesList.length) this.pageNotesList = notes;
     }
+    this.flags = new Set([...applied.replaced, ...applied.kept].map((c) => c.key));
+    this.form.setFlags(this.flags);
+    this.form.collapseSettled();
+    this.renderOverview();
     this.scheduleDraft();
   }
 
@@ -742,10 +962,12 @@ export class CaptureView {
         this.sources = res.sources;
         this.form.setSources(this.sources);
         this.scheduleDraft();
+        this.decided(c.key);
         fill(row, h("span", { class: "muted" }, `${c.label}: page value put back.`));
       };
       fill(row, h("strong", {}, `${c.label}: `), `now "${showValue(c.key, c.incoming)}" from the CV, the page said "${showValue(c.key, c.current)}" `,
-        h("button", { type: "button", class: "btn link", onclick: usePage }, "Use page value"));
+        h("button", { type: "button", class: "btn link", onclick: usePage }, "Use page value"), " ",
+        h("button", { type: "button", class: "btn link", onclick: () => { this.decided(c.key); fill(row, h("span", { class: "muted" }, `${c.label}: CV value kept.`)); } }, "Keep CV value"));
       list.append(row);
     }
     // A different name or date of birth usually means the CV is someone else's.
@@ -770,10 +992,12 @@ export class CaptureView {
         this.sources = res.sources;
         this.form.setSources(this.sources);
         this.scheduleDraft();
+        this.decided(c.key);
         fill(row, h("span", { class: "muted" }, `${c.label}: CV value used.`));
       };
       fill(row, h("strong", {}, `${c.label}: `), `kept "${showValue(c.key, c.current)}" from the page, the CV reader said "${showValue(c.key, c.incoming)}" `,
-        h("button", { type: "button", class: "btn link", onclick: useCv }, "Use CV value"));
+        h("button", { type: "button", class: "btn link", onclick: useCv }, "Use CV value"), " ",
+        h("button", { type: "button", class: "btn link", onclick: () => { this.decided(c.key); fill(row, h("span", { class: "muted" }, `${c.label}: page value kept.`)); } }, "Keep page value"));
       list.append(row);
     }
     this.cvNotes.append(h("details", { class: "notice warn conflict-box", open: true },
@@ -842,8 +1066,13 @@ export class CaptureView {
   }
 
   private async save(): Promise<void> {
-    if (this.busy || this.exists) return;
+    // Ctrl+Enter on the Saved screen does nothing: the form is not on screen.
+    if (this.busy || this.exists || !this.body.contains(this.form.el)) return;
     const values = this.form.getValues();
+    // Flags are not blockers: the call list goes with the candidate, in Remarks, unless unticked.
+    const callItems = this.callItems();
+    const sentCallItems = this.callListToRemarks && (this.wasRead() || !!this.parsed) ? callItems : [];
+    if (sentCallItems.length) values.remarks = remarksWithCallList(String(values.remarks ?? ""), sentCallItems);
     const { captured, errors } = validateForm(values);
     const count = Object.keys(errors).length;
     if (count) {
@@ -865,7 +1094,12 @@ export class CaptureView {
     if (res.ok) {
       clearTimeout(this.draftTimer);
       await deleteDraft(urlKey(this.profileUrl));
-      return this.renderSaved(values, res.data.path, !!this.pdf && res.data.resumeAttached === false);
+      const seconds = Math.round((Date.now() - this.startedAt) / 1000);
+      const name = [values.firstName, values.lastName].map((x) => String(x ?? "").trim()).filter(Boolean).join(" ");
+      const cv = !!this.pdf && res.data.resumeAttached !== false;
+      await addTodayEntry({ name: name || "Candidate", at: Date.now(), seconds, cv });
+      this.onSaved();
+      return this.renderSaved({ name, path: res.data.path, cvFailed: !!this.pdf && res.data.resumeAttached === false, cv, callItems, sentCallItems: sentCallItems.length });
     }
     if (res.unpaired) { this.flushDraft(); return this.onUnpaired(res.message); }
     if (res.status === 409) {
@@ -885,20 +1119,41 @@ export class CaptureView {
     this.showErrors({}, res.message);
   }
 
-  private renderSaved(values: FormValues, path: string | undefined, cvFailed: boolean): void {
-    const name = [values.firstName, values.lastName].map((s) => String(s ?? "").trim()).filter(Boolean).join(" ");
+  private renderSaved(r: { name: string; path?: string; cvFailed: boolean; cv: boolean; callItems: string[]; sentCallItems: number }): void {
     this.pdf = null;
     this.parsed = null;
+    const again = () => { this.renderForm(); void this.loadPage(this.tabUrl); };
+    const copy = r.callItems.length ? h("button", { type: "button", class: "btn secondary", onclick: () => {
+      void navigator.clipboard.writeText(r.callItems.map((i) => `- ${i}`).join("\n")).then(() => { copy!.textContent = "Copied"; });
+    } }, `Copy call list (${r.callItems.length})`) : null;
+    const today = h("div", { class: "today" });
     this.body.replaceChildren(h("div", { class: "saved" },
       h("div", { class: "tick", "aria-hidden": "true" }, "✓"),
-      h("h1", {}, "Candidate saved"),
-      name ? h("p", {}, name) : null,
-      cvFailed ? h("div", { class: "notice warn" }, "The candidate was saved but the CV did not attach. Upload it in the portal.") : null,
-      path ? this.portalLink(path, "Open in Uhire", "btn primary") : null,
-      h("button", { type: "button", class: "btn secondary", onclick: () => { this.renderForm(); void this.loadPage(this.tabUrl); } }, "Capture another"),
-    ));
+      h("h1", {}, "Saved to Uhire"),
+      h("p", {}, [r.name || "Candidate", r.cv ? "CV attached" : "no CV",
+        r.sentCallItems ? `${r.sentCallItems} call item${r.sentCallItems === 1 ? "" : "s"} saved in Remarks` : ""].filter(Boolean).join(" · ")),
+      r.cvFailed ? h("div", { class: "notice warn" }, "The candidate was saved but the CV did not attach. Upload it in the portal.") : null,
+      r.path ? this.portalLink(r.path, "Open in Uhire", "btn primary") : null,
+      copy,
+      h("button", { type: "button", class: "btn secondary", onclick: again }, "Capture another"),
+      h("p", { class: "muted" }, "Open the next profile and the panel starts on it by itself."),
+      today));
     this.profileUrl = "";
     this.form.setValues(emptyValues());
+    void this.renderToday(today);
+  }
+
+  /** Today's captures on this browser, with how long each took. Kept on this computer only. */
+  private async renderToday(box: HTMLElement): Promise<void> {
+    const list = todayOnly(await getTodayLog(), new Date());
+    if (!list.length || this.disposed) return;
+    const avg = averageSeconds(list);
+    const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    fill(box,
+      h("h2", {}, `Today (${list.length})`),
+      h("ul", {}, ...list.slice(0, 10).map((e) => h("li", {},
+        h("span", { class: "t-name" }, e.name), h("span", { class: "muted" }, `${time(e.at)} · ${formatSeconds(e.seconds)}${e.cv ? "" : " · no CV"}`)))),
+      avg !== null ? h("p", { class: "muted" }, `Average ${formatSeconds(avg)} per candidate`) : null);
   }
 }
 
@@ -917,4 +1172,15 @@ function showValue(key: string, v: unknown): string {
   if (Array.isArray(v)) return v.join(", ");
   if (FIELD_BY_KEY.get(key)?.kind === "duration" && String(v).trim() !== "" && Number.isFinite(Number(v))) return formatMonths(Number(v));
   return String(v);
+}
+
+function fact(label: string, value: string): HTMLElement[] {
+  return value ? [h("dt", {}, label), h("dd", {}, value)] : [];
+}
+
+function skillChips(skills: string[]): HTMLElement | null {
+  if (!skills.length) return null;
+  const shown = skills.slice(0, 4);
+  return h("div", { class: "sc-skills" }, ...shown.map((k) => h("span", { class: "skill" }, k)),
+    skills.length > shown.length ? h("span", { class: "muted" }, `+${skills.length - shown.length}`) : null);
 }

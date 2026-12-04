@@ -105,6 +105,8 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   const shot = (n) => page.screenshot({ path: path.join(SHOTS, n + ".png"), fullPage: true });
   const field = (k) => page.locator(`.field[data-key="${k}"]`);
   const input = (k) => field(k).locator("input,select,textarea").first();
+  // Sources are silent (no badge): they are kept on the field for hover and checks.
+  const src = (k) => field(k).getAttribute("data-source");
   const save = page.locator(".footer .btn.primary");
 
   // 1. Pairing
@@ -112,12 +114,12 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".code-input");
   check("unpaired browser shows pairing screen", true);
   await shot("01-pair");
+  check("pairing screen lists the one-time setup", /Read Naukri pages/.test(await page.textContent(".setup")) && /Allow access to file URLs/.test(await page.textContent(".setup")));
   await page.fill(".code-input", "zz99zz");
-  await page.click(".pair .btn.primary");
   await page.waitForFunction(() => document.querySelector(".pair .error")?.textContent);
   check("bad code shows the server message", (await page.textContent(".pair .error")).includes("Invalid or expired"));
+  // Pairs by itself on the sixth character, no click.
   await page.fill(".code-input", "ab 12cd");
-  await page.click(".pair .btn.primary");
   await page.waitForSelector(".form");
   check("pairing sends cleaned code + deviceInfo", state.pairBody.code === "AB12CD" && !!state.pairBody.deviceInfo, JSON.stringify(state.pairBody));
   check("header shows paired recruiter", (await page.textContent("#who")).includes("Paired as Priya Verma"));
@@ -158,6 +160,8 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await input("email").fill("exists@uhire.in");
   await page.waitForFunction(() => document.querySelector('.field[data-key="email"] .slot')?.textContent.includes("Already in Uhire"));
   check("existing email disables Save", await save.isDisabled());
+  await page.waitForSelector(".ready .dup.exists");
+  check("duplicate banner says Already in Uhire, with Open in Uhire", /Already in Uhire/.test(await page.textContent(".ready .dup")) && (await page.locator(".ready .dup .btn.link").count()) === 1);
   await shot("04-exists");
   await input("email").fill("rahul.sharma@gmail.com");
   await page.waitForFunction(() => document.querySelector('.field[data-key="email"] .slot')?.textContent.includes("New to Uhire"));
@@ -220,7 +224,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("Open in Uhire goes to the portal path", portal.url().startsWith("https://portal.uhire.in/") && decodeURIComponent(portal.url()).includes("/candidate/view/333"), portal.url());
   await portal.close();
   await page.bringToFront();
-  await page.click(".saved .btn.secondary");
+  await page.click(".saved >> text=Capture another");
   await page.waitForSelector(".form");
   check("draft cleared after save", (await input("lastName").inputValue()) === "");
 
@@ -247,7 +251,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     // cv=late: Resdex lazy loads the CV frame; fill its srcdoc only after a few seconds.
     if (new URL(route.request().url()).searchParams.get("cv") === "late") {
       body = body.replace(/(<iframe id="cv-iframe"[^>]*?) srcdoc="([^"]*)"/, (_m, open, doc) =>
-        `${open}></iframe><script>setTimeout(() => { document.getElementById("cv-iframe").srcdoc = ${JSON.stringify(doc.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"))}; }, 8000)</script><iframe hidden`);
+        `${open}></iframe><script>setTimeout(() => { document.getElementById("cv-iframe").srcdoc = ${JSON.stringify(doc.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"))}; }, 14000)</script><iframe hidden`);
     }
     // links=1: download links the recruiter clicks themselves (a real, trusted click).
     if (reqUrl.searchParams.get("links")) body = body.replace("</body>", '<a id="dl-pdf" href="/cvfile/Ananya_Kulkarni_Resume.pdf">pdf</a> <a id="dl-docx" href="/cvfile/rohan.docx">docx</a></body>');
@@ -279,7 +283,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForFunction(() => /from the CV|Nothing new to fill from this CV/.test(document.querySelector(".cv > .ok")?.textContent || ""));
   check("fallback: CV text from the Resdex frame made into a labelled PDF and scanned", (await page.textContent(".cv-name")).includes("ananya-kulkarni-generated-from-resdex-profile.pdf")
     && parseCount() === parsesAtRead + 1 && (await page.textContent(".cv")).includes("Click Download CV on Resdex to replace it"), await page.textContent(".cv"));
-  check("CV fills what the page lacks (mobile, UG degree)", (await val("primaryMobile")) === "9812345678" && (await field("primaryMobile").textContent()).includes("from CV")
+  check("CV fills what the page lacks (mobile, UG degree)", (await val("primaryMobile")) === "9812345678" && (await src("primaryMobile")) === "cv"
     && (await val("ugDegree")) === "BBA");
   check("no request sent to Naukri to get the CV", tabFetches.length === 0, tabFetches.join(" "));
   check("page read fills the form", /Filled \d+ fields from this page/.test(readMsg)
@@ -293,15 +297,27 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("candidate's email, not the recruiter's from the page header", (await val("email")) === "ananya.k@example.com");
   const formText = JSON.stringify(await page.evaluate(() => [...document.querySelectorAll(".field input, .field textarea")].map((e) => e.value)));
   check("nothing from other candidates in the sidebar (no alt email, no Rahul)", (await page.locator('.field[data-key="altEmail"]').count()) === 0 && !/fakename|Globex|Kubernetes/i.test(formText), formText.slice(0, 120));
-  check("each call note shown once", (await page.locator(".page-notes > .notice").allTextContents()).every((t, i, all) => all.indexOf(t) === i));
+  check("each call note shown once", (await page.locator(".review .ask li").allTextContents()).every((t, i, all) => all.indexOf(t) === i));
   const skillsText = await val("skills");
   check("key skills only: not 'May also know', not other candidates", skillsText.includes("sql") && skillsText.includes("advanced excel")
     && !/Statistics|Java/.test(skillsText), skillsText);
-  check("page values marked as from page", (await field("lastName").textContent()).includes("from page") && (await field("lastName").getAttribute("class")).includes("prefilled"));
-  check("page's unreadable degree reported, not guessed (the CV then gave BBA)", (await page.textContent(".page-notes")).includes("B.B.A. / B.M.S.") && (await field("ugDegree").textContent()).includes("from CV"));
+  check("page values marked as from page, without a badge", (await src("lastName")) === "page" && (await field("lastName").getAttribute("class")).includes("prefilled")
+    && (await field("lastName").locator(".badge").textContent()) === "");
+  check("page's unreadable degree reported, not guessed (the CV then gave BBA)", (await page.textContent(".page-notes")).includes("B.B.A. / B.M.S.") && (await src("ugDegree")) === "cv");
   await page.waitForFunction(() => document.querySelector('.field[data-key="email"] .slot')?.textContent.includes("New to Uhire"));
   check("duplicate check runs on the email read from the page", true);
-  check("call notes: CTC split shown; phone note gone because the CV gave the mobile", /fixed/i.test(await page.textContent(".page-notes")) && !/Phone not revealed/.test(await page.textContent(".page-notes")));
+  const readyText = await page.textContent(".ready");
+  check("summary card and banner: who this is, and checked by email only", readyText.includes("Ananya Kulkarni") && readyText.includes("Senior Data Analyst · Northwind Analytics")
+    && /New to Uhire\. No candidate with ananya\.k@example\.com/.test(readyText) && !/phone/i.test(await page.textContent(".ready .dup")), readyText.slice(0, 160));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: path.join(SHOTS, "08a-ready-top.png") });
+  const stepsText = await page.locator(".steps .step").allTextContents();
+  check("steps: page read and CV done", stepsText[0] === "✓ Page read" && stepsText[1] === "✓ CV", stepsText.join(" | "));
+  const counts = await page.locator(".section-count").allTextContents();
+  check("each section shows how much is filled", counts.length === 6 && counts.every((t) => /\d+ filled/.test(t)), counts.join(" | "));
+  check("flagged fields carry the only badge", (await page.locator(".field .badge:not(:empty)").allTextContents()).every((t) => t === "to check")
+    && (await page.locator(".field.flag").count()) >= 1);
+  check("Ask on call: CTC split listed; phone note gone because the CV gave the mobile", /fixed/i.test(await page.textContent(".review .ask")) && !/Phone not revealed/.test(await page.textContent(".capture")));
   const [dl] = await Promise.all([page.waitForEvent("download"), page.click("text=Download as Markdown")]);
   const mdText = fs.readFileSync(await dl.path(), "utf8");
   check("Markdown export of the candidate", /^ananya-kulkarni-\d{4}-\d{2}-\d{2}\.md$/.test(dl.suggestedFilename()) && mdText.includes("Northwind Analytics")
@@ -309,9 +325,20 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.locator(".page-notes summary").click();
   await shot("08-resdex-read");
   const cvNotesText = await page.locator(".cv-notes").textContent();
-  await save.click();
+  const askItems = await page.locator(".review .ask li").allTextContents();
+  // Keyboard first: Ctrl+Enter saves.
+  await page.keyboard.press("Control+Enter");
   await page.waitForSelector(".saved");
   const fromPage = state.captures.at(-1);
+  check("Ctrl+Enter saves; the call list goes with the candidate in Remarks", String(fromPage.captured.remarks).startsWith("To confirm on the call:")
+    && askItems.every((i) => fromPage.captured.remarks.includes(i)) && askItems.length > 0, String(fromPage.captured.remarks).slice(0, 120));
+  const savedText = await page.textContent(".saved");
+  check("saved screen: name, CV, call items, today's list with timing", savedText.includes("Saved to Uhire") && savedText.includes("Ananya Kulkarni · CV attached")
+    && /\d+ call items? saved in Remarks/.test(savedText) && /Copy call list/.test(savedText), savedText.slice(0, 160));
+  await page.waitForSelector(".today li");
+  await page.screenshot({ path: path.join(SHOTS, "08c-saved.png") });
+  check("today's list and header count", (await page.locator(".today li").count()) === 2 && /Average/.test(await page.textContent(".today"))
+    && /2 saved today/.test(await page.textContent("#who")), await page.textContent("#who"));
   check("saved with platform resdex and page sources", fromPage.platform === "resdex" && fromPage.profileUrl.startsWith("https://resdex.naukri.com/v3/preview")
     && fromPage.fieldSources.lastName === "page" && fromPage.fieldSources.currentCTC === "page" && fromPage.captured.totalExperienceMonths === 54
     && fromPage.captured.currentCTC === 3 && fromPage.captured.pgDegree === "MBA / PGDM" && !("category" in fromPage.captured)
@@ -323,13 +350,17 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("CV reader's remarks are offered, not saved", !String(fromPage.captured.remarks ?? "").includes("CFA and FRM")
     && cvNotesText.includes("Suggested remarks from the CV reader"));
   check("stored link keeps no search session and no fragment", fromPage.profileUrl === "https://resdex.naukri.com/v3/preview", fromPage.profileUrl);
-  await page.click(".saved .btn.secondary");
-  await page.waitForSelector(".page-read:not([hidden]) .btn");
-
+  // No click: opening the next profile starts its capture.
   await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=previous");
+  await page.waitForSelector(".page-read:not([hidden]) .btn");
+  check("after saving, the next profile opened starts a new capture by itself", (await page.locator(".saved").count()) === 0);
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("f=previous"));
   await page.waitForSelector(".page-read > .ok, .page-read > .error");
   await input("expectedCTC").fill("9");
+  await page.click("text=Skip CV for now");
+  check("Skip CV for now: no CV step, the CV step counts as done", (await page.locator(".cv-step").count()) === 0
+    && (await page.textContent(".cv-skipped")).includes("CV skipped") && (await page.locator(".steps .step").nth(1).textContent()) === "✓ CV");
+  await page.click("text=Get the CV after all");
   await useCvText();
   await page.waitForSelector(".cv .error");
   check("no CV text on the page: the fallback says so", (await page.textContent(".cv .error")).includes("has not loaded"));
@@ -338,17 +369,18 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   const notes2 = await page.textContent(".page-notes");
   check("between jobs: past employer and ₹ 0 left empty and explained", (await val("currentCompany")) === "" && (await val("currentCTC")) === ""
     && /past job/.test(notes2) && /₹ 0/.test(notes2) && (await val("firstName")) === "Meera" && (await val("ugDegree")) === "BA", notes2.slice(0, 120));
-  check("typed values are never overwritten by a page read", (await val("expectedCTC")) === "9" && (await field("expectedCTC").textContent()).includes("from page") === false);
+  check("typed values are never overwritten by a page read", (await val("expectedCTC")) === "9" && (await src("expectedCTC")) === "typed");
   // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
   const replacedText = await page.textContent(".conflict-box");
-  check("CV replaces page values and lists them", (await val("firstName")) === "Rahul" && (await field("firstName").textContent()).includes("from CV")
+  check("CV replaces page values and lists them", (await val("firstName")) === "Rahul" && (await src("firstName")) === "cv" && (await field("firstName").textContent()).includes("to check")
     && /First name/.test(replacedText) && /Meera/.test(replacedText), replacedText.slice(0, 120));
   check("CV never replaces a typed value", (await val("expectedCTC")) === "9");
   check("a CV with a different name or DOB is flagged as possibly the wrong person", (await page.textContent(".cv-notes .notice.bad")).includes("right candidate's CV"));
-  await page.locator(".conflict-box li", { hasText: "First name" }).locator(".btn.link").click();
-  check("page value can be put back", (await val("firstName")) === "Meera" && (await field("firstName").textContent()).includes("from page"));
+  await page.locator(".conflict-box li", { hasText: "First name" }).locator(".btn.link", { hasText: "Use page value" }).click();
+  check("page value can be put back, and the field is no longer flagged", (await val("firstName")) === "Meera" && (await src("firstName")) === "page"
+    && !(await field("firstName").getAttribute("class")).includes("flag"));
   await shot("09-cv-primary");
 
   // Resdex lazy loads the CV frame: the panel looks again for a few seconds.
@@ -366,7 +398,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await useCvText();
   await page.waitForSelector(".cv .error");
   check("CV text not loaded yet: the fallback says to scroll to it", (await page.locator(".cv-name").count()) === 0 && (await page.textContent(".cv .error")).includes("Scroll down"));
-  await rdx.waitForFunction(() => !!document.getElementById("cv-iframe")?.srcdoc, null, { timeout: 15000 });
+  await rdx.waitForFunction(() => !!document.getElementById("cv-iframe")?.srcdoc, null, { timeout: 25000 });
   await useCvText();
   await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("generated-from-resdex-profile.pdf"), null, { timeout: 12000 }).catch(() => {});
   check("lazy loaded CV text used once it appears", (await page.locator(".cv-name").count()) === 1);

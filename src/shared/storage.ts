@@ -66,3 +66,18 @@ export function deleteDraft(key: string): Promise<void> {
   };
   return loaded ? remove(loaded) : allDrafts().then(remove);
 }
+
+// ---- today's captures (shown on the Saved screen and in the header) ------------------------
+
+const TODAY_KEY = "savedToday";
+
+export async function getTodayLog(): Promise<import("./review").TodayEntry[]> {
+  const r = await chrome.storage.local.get(TODAY_KEY);
+  return (r[TODAY_KEY] as import("./review").TodayEntry[] | undefined) ?? [];
+}
+
+/** Adds one saved candidate. Only the last 200 are kept; the screen shows today's. */
+export async function addTodayEntry(e: import("./review").TodayEntry): Promise<void> {
+  const all = [e, ...(await getTodayLog())].slice(0, 200);
+  await chrome.storage.local.set({ [TODAY_KEY]: all });
+}

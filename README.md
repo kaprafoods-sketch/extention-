@@ -11,6 +11,23 @@ What works today:
 - Attach a CV (PDF), have Uhire AI read it, and fill the empty fields for review
 - Save, with every API error mapped back to the field it belongs to
 - Drafts per page, so nothing typed is lost if the panel closes
+- Review by exception (the "Uhire Capture UI and Workflow" design):
+  - Steps bar on a profile: Page read, CV, Review, Save, each one scrolls to its part.
+  - Summary card (name, role, experience, location, CTC, notice, skills) with the duplicate banner.
+  - "Before you capture": page actions such as revealing the phone, with a read again button.
+  - Sources are silent. Only fields where the page and the CV differ carry a "to check" badge,
+    and typing in a field or picking a side clears it.
+  - "Ask on call" list with Copy. It is saved into Remarks under "To confirm on the call:"
+    unless the recruiter unticks it. Flags never block a save, only real errors do.
+  - Form sections collapse when they have nothing to check, no error and no empty field, and
+    show "N filled · N to check".
+  - "Skip CV for now" on a profile.
+- Keyboard: Ctrl+Enter saves. Alt+Shift+C (changeable at chrome://extensions/shortcuts) opens the
+  panel on the profile and reads it again.
+- Saved screen: Open in Uhire, Copy call list, today's captures with time taken and the average
+  (kept on this computer only), and the next Naukri profile opened starts its own capture.
+- Pairing goes through on the sixth character, and the pairing screen shows the one-time setup
+  (Naukri pages, downloads, file URL access) with where each one stands.
 
 Not built yet: reading Naukri public profiles, LinkedIn and GitHub pages. There the recruiter fills
 the form from the CV and by hand.
@@ -97,6 +114,10 @@ replace the personal data the same way, and never commit a real candidate's page
   Offer details need offer in hand.
 - **PDF limit is 6.5 MB, not 7.** Base64 adds a third and the request is capped at 10 MB.
 - **Drafts do not keep the PDF.** A restored draft asks for the CV again.
+- **The duplicate banner says "checked by email" because that is all the API checks.** The design
+  also checks by Naukri ID and phone, shows who added the candidate and their stage, and offers to
+  send page changes to the existing record. Those need new API endpoints, so the panel does not
+  claim them.
 
 ## Page reading (Naukri and Resdex)
 

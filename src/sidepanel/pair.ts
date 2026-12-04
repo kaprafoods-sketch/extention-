@@ -1,6 +1,7 @@
 import { api } from "../shared/api";
 import { setAuth, type Auth } from "../shared/storage";
 import { h } from "./dom";
+import { setupChecklist } from "./setup";
 
 function deviceInfo(): string {
   const uad = (navigator as Navigator & { userAgentData?: { platform?: string; brands?: { brand: string; version: string }[] } }).userAgentData;
@@ -13,7 +14,12 @@ export function renderPair(root: HTMLElement, onPaired: (auth: Auth) => void, no
   const input = h("input", {
     class: "code-input", type: "text", maxLength: 12, placeholder: "AB12CD", autocomplete: "off",
     spellcheck: false, "aria-label": "Pairing code",
-    oninput: () => { input.value = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6); error.textContent = ""; },
+    oninput: () => {
+      input.value = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+      error.textContent = "";
+      // Pairs by itself on the sixth character: no click needed.
+      if (input.value.length === 6 && !button.disabled) form.requestSubmit();
+    },
   });
   const error = h("div", { class: "error", role: "alert" });
   const button = h("button", { type: "submit", class: "btn primary" }, "Pair extension");
@@ -37,13 +43,15 @@ export function renderPair(root: HTMLElement, onPaired: (auth: Auth) => void, no
     input.select();
   };
 
+  const form = h("form", { onsubmit: submit, novalidate: true }, input, error, button);
   root.replaceChildren(
     h("div", { class: "pair" },
       h("h1", {}, "Pair with Uhire"),
       notice ? h("div", { class: "notice warn" }, notice) : null,
-      h("p", {}, "In the Uhire portal, open the profile menu and choose Pair Extension. Enter the code shown there."),
-      h("form", { onsubmit: submit, novalidate: true }, input, error, button),
+      h("p", {}, "In the Uhire portal, open the profile menu and choose Pair Extension. Enter the code shown there. It pairs as soon as the sixth character is in."),
+      form,
       h("p", { class: "muted" }, "The code works once and expires after 5 minutes."),
+      setupChecklist(),
     ),
   );
   input.focus();

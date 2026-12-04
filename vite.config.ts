@@ -29,6 +29,9 @@ function manifest(apiBase: string, e2e: boolean): Plugin {
         optional_host_permissions: [...READABLE_ORIGINS],
         background: { service_worker: "background.js", type: "module" },
         action: { default_title: "Open Uhire Capture" },
+        // Keyboard first: opens the panel on the profile and captures it. Changeable at
+        // chrome://extensions/shortcuts.
+        commands: { capture: { suggested_key: { default: "Alt+Shift+C" }, description: "Capture the candidate on this page" } },
         side_panel: { default_path: "src/sidepanel/index.html" },
         icons: { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
       };
