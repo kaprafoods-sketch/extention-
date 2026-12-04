@@ -15,6 +15,7 @@ import { cvDownload, fromNaukri, readLocalFile } from "../shared/downloads";
 import { wordKind } from "../shared/word";
 
 const GENERATED_SUFFIX = "-generated-from-resdex-profile.pdf";
+const MAKING_PDF = "Making a PDF from the page text…";
 /** A finished download older than this is not offered (it is probably someone else's CV). */
 const DOWNLOAD_FRESH_MS = 5 * 60 * 1000;
 import { detectPlatform, shortUrl, stableProfileUrl, urlKey } from "../shared/platform";
@@ -88,6 +89,7 @@ export class CaptureView {
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", flush);
     this.tabListeners.push(() => window.removeEventListener("pagehide", flush), () => document.removeEventListener("visibilitychange", flush));
+    this.fileAccess = await chrome.extension.isAllowedFileSchemeAccess();
     await this.watchTabs();
     this.watchDownloads();
     await this.loadPage(this.tabUrl);
@@ -107,8 +109,8 @@ export class CaptureView {
     this.body.replaceChildren(
       h("div", { class: "source-row" }, h("label", { class: "sr" }, "Source"), this.platformSelect, this.pageLabel),
       this.movedBar,
-      this.pageBox, this.pageNotes,
-      this.cvBox, this.cvNotes, this.fileInput,
+      // The CV comes first on a profile: step 1 is downloading it.
+      this.pageBox, this.cvBox, this.pageNotes, this.cvNotes, this.fileInput,
       this.form.el,
       h("div", { class: "footer" }, this.topError, this.saveBtn, this.footNote, this.mdBtn),
     );
@@ -129,9 +131,7 @@ export class CaptureView {
         h("button", { type: "button", class: "btn secondary small", disabled: !!working || this.busy, onclick: () => this.readPage() },
           working === "page" ? "Reading page…"
             : urlKey(this.tabUrl) !== urlKey(this.profileUrl) ? "Capture this page"
-            : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page"),
-        this.pdf ? null : h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getCv() },
-          working === "cv" ? "Getting CV…" : "Get attached CV")),
+            : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page")),
       message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null,
       message?.details?.length ? h("details", { class: "diag" }, h("summary", {}, "What the panel saw"),
         h("ul", {}, ...message.details.map((d) => h("li", {}, d)))) : null);
@@ -140,9 +140,11 @@ export class CaptureView {
   private renderCv(message?: { text: string; bad?: boolean }, working?: string): void {
     clear(this.cvBox);
     const pick = () => this.fileInput.click();
+    const naukri = !!readableOrigin(this.profileUrl);
+    if (!this.pdf && naukri) this.cvBox.append(this.downloadStep(working));
     if (!this.pdf) {
-      const drop = h("button", { type: "button", class: "dropzone", onclick: pick },
-        h("strong", {}, "Attach CV (PDF)"), h("span", {}, "Drop it here or click to choose"));
+      const drop = h("button", { type: "button", class: naukri ? "dropzone small" : "dropzone", onclick: pick },
+        h("strong", {}, naukri ? "Or attach a CV file yourself" : "Attach CV (PDF or Word)"), h("span", {}, "Drop it here or click to choose"));
       drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
       drop.addEventListener("dragleave", () => drop.classList.remove("over"));
       drop.addEventListener("drop", (e) => {
@@ -160,7 +162,9 @@ export class CaptureView {
             working ?? (this.parsed ? "Read CV again" : "Fill form from CV")),
           h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.removePdf() }, "Remove"))));
     }
-    if (working && !this.pdf) this.cvBox.append(h("div", { class: "ok", role: "status" }, working));
+    if (working && !this.pdf && working !== MAKING_PDF) this.cvBox.append(h("div", { class: "ok", role: "status" }, working));
+    if (this.pdfIsGenerated()) this.cvBox.append(h("div", { class: "notice warn" },
+      "Made from the CV text on the page, not the candidate's file. Click Download CV on Resdex to replace it with the original."));
     if (this.convertedFrom && this.pdf) this.cvBox.append(h("div", { class: "muted" }, "Converted from the Word CV to PDF (text only) for Uhire."));
     const offer = this.downloadRow();
     if (offer) this.cvBox.append(offer);
@@ -468,22 +472,9 @@ export class CaptureView {
     }
     this.scheduleDraft();
 
-    // The attached CV is the primary source. Resdex lazy loads it, so if it is not there yet,
-    // look again a few times while the recruiter stays on this candidate.
-    if (this.pdf) return;
-    if (read.cvText) return this.useResdexCv(read.cvText, read.values);
-    if (auto) void this.waitForCv(tabId, gen);
-  }
-
-  private async waitForCv(tabId: number, gen: number): Promise<void> {
-    for (let i = 0; i < CV_RETRIES; i++) {
-      await sleep(CV_RETRY_MS);
-      if (this.disposed || gen !== this.readGen || this.pdf || this.busy) return;
-      if (await this.cvFromPage(tabId, gen, true)) return;
-    }
-    if (gen === this.readGen && !this.pdf) {
-      this.renderCv({ text: "The attached CV has not loaded on Resdex yet. Scroll down to the CV there, then click Get attached CV." });
-    }
+    // The CV comes from the recruiter's own Download CV (step 1 in the CV box). A PDF made from
+    // the page text is only made when they ask for it.
+    if (!this.pdf) this.renderCv();
   }
 
   /** Reads the CV text from the page now. True when a CV was found and attached. */
@@ -492,7 +483,7 @@ export class CaptureView {
     if (this.disposed || gen !== this.readGen) return false;
     const read = readProfileFrames(frames, new Date());
     if (!read.ok || !read.cvText) {
-      if (!quiet) this.renderPageBox({ text: "The attached CV has not loaded on Resdex yet. Scroll down to the CV there, then try again.", bad: true });
+      if (!quiet) this.renderCv({ text: "The CV text has not loaded on Resdex yet. Scroll down to Attached CV there until it shows, then try again.", bad: true });
       return false;
     }
     if (!sameCandidate(this.formIdentity, candidateIdentity(read.values))) {
@@ -503,7 +494,10 @@ export class CaptureView {
     return true;
   }
 
-  /** "Get attached CV": Chrome only asks for permission inside the click, so it starts here. */
+  /**
+   * The fallback when Resdex has no CV file: a PDF made from the CV text on the page. Chrome only
+   * asks for permission inside the click, so it starts here.
+   */
   private getCv(): void {
     const origin = readableOrigin(this.profileUrl);
     const tabId = this.tabId;
@@ -512,10 +506,9 @@ export class CaptureView {
     const gen = this.readGen;
     chrome.permissions.request({ origins: [origin] }).then(
       async (granted) => {
-        if (!granted) return this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true });
-        this.renderPageBox(undefined, "cv");
-        if (!(await this.cvFromPage(tabId, gen, false))) return;
-        this.renderPageBox(this.pageMsg);
+        if (!granted) return this.renderCv({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true });
+        this.renderCv(undefined, MAKING_PDF);
+        await this.cvFromPage(tabId, gen, false);
       },
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
@@ -576,6 +569,26 @@ export class CaptureView {
   }
 
   // ---- CV (API 4) -----------------------------------------------------------------------
+
+  /** Whether Chrome lets the extension read downloaded files ("Allow access to file URLs"). */
+  private fileAccess: boolean | null = null;
+
+  /** Step 1 on a Naukri profile: the recruiter downloads the CV, the panel takes it from there. */
+  private downloadStep(working?: string): HTMLElement {
+    const openSetting = () => void chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+    return h("div", { class: "cv-step", role: "group", "aria-label": "Step 1: download the CV" },
+      h("div", { class: "cv-step-title" }, h("span", { class: "step-no" }, "1"), h("strong", {}, "Download the CV on Resdex")),
+      h("p", {}, "Click ", h("strong", {}, "Download CV"), " on this candidate's profile. The file is attached here and read by itself. Word CVs are turned into PDF."),
+      this.fileAccess === false
+        ? h("div", { class: "notice bad" }, "One-time setup first: switch on ", h("strong", {}, "Allow access to file URLs"),
+          " for Uhire Capture, or the panel cannot open the download. ",
+          h("button", { type: "button", class: "btn link", onclick: openSetting }, "Open the setting"))
+        : h("div", { class: "waiting", role: "status" }, h("span", { class: "dot" }), "Waiting for your download…"),
+      h("div", { class: "cv-step-alt" }, "No CV file on Resdex? ",
+        h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getCv() },
+          working === MAKING_PDF ? MAKING_PDF : "Use the CV text from the page instead"),
+        h("span", { class: "muted" }, " (makes a PDF from it, marked as not the original)")));
+  }
 
   private pdfIsGenerated(): boolean {
     return !!this.pdf?.name.endsWith(GENERATED_SUFFIX);
@@ -891,8 +904,6 @@ export class CaptureView {
 
 const SETTLE_MS = 600;
 const STALE_RETRY_MS = 1500;
-const CV_RETRIES = 4;
-const CV_RETRY_MS = 1500;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function openPortal(path: string): void {

@@ -158,3 +158,14 @@ input:disabled { background: var(--wash); }
 .notice, .conflicts li, .page-notes, .cv-notes, .page-url, .wrap, textarea { overflow-wrap: anywhere; word-break: break-word; }
 .notice.suggestion summary { cursor: pointer; }
 .notice.suggestion .wrap { white-space: pre-wrap; margin: 6px 0; }
+
+/* Step 1 on a Naukri profile: download the CV. */
+.cv-step { display: grid; gap: 6px; padding: 10px 12px; margin-bottom: 8px; background: var(--wash); border: 2px solid var(--accent); border-radius: 6px; }
+.cv-step p { margin: 0; font-size: 13px; }
+.cv-step-title { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.step-no { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--bg); font-weight: bold; font-size: 12px; }
+.cv-step .waiting { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.cv-step .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--secondary); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.cv-step-alt { font-size: 12px; border-top: 1px solid var(--primary); padding-top: 6px; }
+.dropzone.small { padding: 8px; font-size: 12px; }
