@@ -13,6 +13,9 @@ import { grabOriginalCv, type GrabResult } from "../shared/pageread/download";
 const GENERATED_SUFFIX = "-generated-from-resdex-profile.pdf";
 /** How long to wait for Resdex to hand over the file after Download CV is clicked. */
 const ORIGINAL_CV_WAIT_MS = 20000;
+/** On its own after a page read: shorter, and gives up after a few seconds if the click did nothing. */
+const ORIGINAL_CV_AUTO_WAIT_MS = 12000;
+const ORIGINAL_CV_QUIET_MS = 2500;
 import { profileToMarkdown } from "../shared/export/markdown";
 import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
 import { readPdf, type PdfFile } from "../shared/pdf";
@@ -465,6 +468,16 @@ export class CaptureView {
     // The attached CV is the primary source. Resdex lazy loads it, so if it is not there yet,
     // look again a few times while the recruiter stays on this candidate.
     if (this.pdf) return;
+    // The original file first, once per page. The generated CV is the fallback.
+    // A second read while the first is still fetching waits for that fetch, not a new one.
+    let tried = this.originalTried.get(urlKey(forUrl));
+    if (!tried) {
+      this.renderPageBox(this.pageMsg, "original");
+      tried = this.originalCvNow(tabId, gen, { frameId: read.frameId, auto: true });
+      this.originalTried.set(urlKey(forUrl), tried);
+    }
+    const got = await tried;
+    if (got || this.pdf || this.disposed || gen !== this.readGen) return;
     if (read.cvText) return this.useResdexCv(read.cvText, read.values);
     if (auto) void this.waitForCv(tabId, gen);
   }
@@ -514,6 +527,9 @@ export class CaptureView {
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
 
+  /** Pages where the original CV was already tried on its own, so it is not clicked again. */
+  private originalTried = new Map<string, Promise<boolean>>();
+
   private pdfIsGenerated(): boolean {
     return !!this.pdf?.name.endsWith(GENERATED_SUFFIX);
   }
@@ -533,38 +549,60 @@ export class CaptureView {
       async (granted) => {
         if (!granted) return this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true });
         this.renderPageBox({ text: "Getting the original CV from Resdex. If Resdex asks you to confirm the download, confirm it." }, "original");
-        await this.originalCvNow(tabId, gen);
+        await this.originalCvNow(tabId, gen, { auto: false });
       },
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
 
-  private async originalCvNow(tabId: number, gen: number): Promise<void> {
-    // The file must be for the candidate in this form: check the page first, in the profile frame.
-    const read = readProfileFrames(await this.captureFrames(tabId), new Date());
-    if (this.disposed || gen !== this.readGen) return;
-    if (!read.ok) return this.renderPageBox({ text: read.message, bad: true });
-    if (!sameCandidate(this.formIdentity, candidateIdentity(read.values))) return this.showOtherCandidate(candidateIdentity(read.values));
+  /**
+   * Catches the original file (see download.ts). On its own after a page read (`auto`), failures
+   * stay quiet: the reason goes under "What the panel saw" and the generated CV is used instead.
+   * True when an original PDF was attached.
+   */
+  private async originalCvNow(tabId: number, gen: number, opts: { frameId?: number; auto: boolean }): Promise<boolean> {
+    let frameId = opts.frameId;
+    if (frameId === undefined) {
+      // The file must be for the candidate in this form: check the page first, in the profile frame.
+      const read = readProfileFrames(await this.captureFrames(tabId), new Date());
+      if (this.disposed || gen !== this.readGen) return false;
+      if (!read.ok) { this.renderPageBox({ text: read.message, bad: true }); return false; }
+      if (!sameCandidate(this.formIdentity, candidateIdentity(read.values))) { this.showOtherCandidate(candidateIdentity(read.values)); return false; }
+      frameId = read.frameId;
+    }
+    const fail = (text: string, details: string[] = []) => {
+      if (opts.auto) {
+        const base = this.pageMsg ?? { text: "" };
+        this.renderPageBox({ ...base, details: [...(base.details ?? []), `Original CV: ${text}`, ...details] });
+      } else {
+        const kept = this.pdfIsGenerated() ? " The generated CV is kept." : "";
+        this.renderPageBox({ text: `${text}${kept}`, bad: true, details });
+      }
+      return false;
+    };
     let res: GrabResult | undefined;
     try {
       const [out] = await chrome.scripting.executeScript({
-        target: { tabId, frameIds: [read.frameId] }, world: "MAIN", func: grabOriginalCv, args: [ORIGINAL_CV_WAIT_MS],
+        target: { tabId, frameIds: [frameId] }, world: "MAIN", func: grabOriginalCv,
+        args: opts.auto ? [ORIGINAL_CV_AUTO_WAIT_MS, ORIGINAL_CV_QUIET_MS] : [ORIGINAL_CV_WAIT_MS, ORIGINAL_CV_WAIT_MS],
       });
       res = out?.result as GrabResult | undefined;
     } catch (e) {
-      return this.renderPageBox({ text: `Could not run on this page: ${(e as Error).message}`, bad: true });
+      if (this.disposed || gen !== this.readGen) return false;
+      return fail(`Could not run on this page: ${(e as Error).message}`);
     }
-    if (this.disposed || gen !== this.readGen) return;
-    if (!res) return this.renderPageBox({ text: "The page gave no answer. Reload Resdex and try again.", bad: true });
-    const kept = this.pdfIsGenerated() ? " The generated CV is kept." : "";
-    if (!res.ok) return this.renderPageBox({ text: `${res.reason}${kept}`, bad: true, details: res.seen });
-    const bytes = Uint8Array.from(atob(res.base64), (c) => c.charCodeAt(0));
+    if (this.disposed || gen !== this.readGen) return false;
+    if (!res) return fail("The page gave no answer. Reload Resdex and try again.");
+    if (!res.ok) return fail(res.reason, res.seen);
     if (res.kind !== "pdf") {
-      return this.renderPageBox({ text: `Resdex gave the original CV as a ${res.kind === "rtf" ? "RTF" : "Word"} file (${res.name}). `
-        + `Uhire takes PDF CVs only for now, so it cannot be saved with the candidate.${kept}`, bad: true });
+      return fail(`Resdex gave the original CV as a ${res.kind === "rtf" ? "RTF" : "Word"} file (${res.name}). `
+        + "Uhire takes PDF CVs only for now, so it cannot be saved with the candidate.");
     }
+    const bytes = Uint8Array.from(atob(res.base64), (c) => c.charCodeAt(0));
     const name = /\.pdf$/i.test(res.name) ? res.name : `${res.name.replace(/\.[a-z0-9]+$/i, "")}.pdf`;
-    this.renderPageBox({ text: `Original CV from Resdex attached (${name}).` });
+    const base = opts.auto && this.pageMsg ? `${this.pageMsg.text} ` : "";
+    this.renderPageBox({ text: `${base}Original CV from Resdex attached (${name}).` });
     await this.attach(new File([bytes], name, { type: "application/pdf" }));
+    return !!this.pdf && this.pdf.name === name.slice(0, 150);
   }
 
   /**

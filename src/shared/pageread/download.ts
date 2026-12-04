@@ -26,7 +26,7 @@ export type GrabResult =
   | { ok: true; name: string; type: string; kind: "pdf" | "docx" | "doc" | "rtf"; bytes: number; base64: string; via: string }
   | { ok: false; reason: string; seen: string[] };
 
-export async function grabOriginalCv(timeoutMs = 20000): Promise<GrabResult> {
+export async function grabOriginalCv(timeoutMs = 20000, quietMs = timeoutMs): Promise<GrabResult> {
   const seen: string[] = [];
   const path = (u: unknown): string => {
     try {
@@ -103,7 +103,9 @@ export async function grabOriginalCv(timeoutMs = 20000): Promise<GrabResult> {
     try { const u = new URL(a.href); return u.pathname !== location.pathname || u.origin !== location.origin; } catch { return false; }
   };
   const takeLink = (a: HTMLAnchorElement) => { seen.push(`link ${path(a.href)}`); void fetchFile(a.href, a.getAttribute("download") ?? "", "link"); };
+  // The recruiter's own clicks (isTrusted) are never touched, even while the hooks are on.
   const onClick = (e: Event) => {
+    if (e.isTrusted) return;
     const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
     if (!a || !fileish(a)) return;
     e.preventDefault();
@@ -111,6 +113,7 @@ export async function grabOriginalCv(timeoutMs = 20000): Promise<GrabResult> {
     takeLink(a);
   };
   const onSubmit = (e: Event) => {
+    if (e.isTrusted) return;
     const f = e.target as HTMLFormElement;
     e.preventDefault();
     sendForm(f);
@@ -172,12 +175,16 @@ export async function grabOriginalCv(timeoutMs = 20000): Promise<GrabResult> {
     win.__uhireGrabbing = true;
 
     button.click();
+    // Nothing at all happening after the click: no point waiting the full time.
+    const quiet = new Promise<GrabResult>((r) => setTimeout(() => {
+      if (!seen.length) r({ ok: false, reason: "Clicking Download CV made no request. This profile may have no CV file.", seen });
+    }, quietMs));
     const timer = new Promise<GrabResult>((r) => setTimeout(() => r({
       ok: false,
       reason: seen.length ? "Resdex did not hand over a CV file." : "Clicking Download CV made no request. Resdex may be asking you to confirm, or the CV may need a credit.",
       seen,
     }), timeoutMs));
-    return await Promise.race([done, timer]);
+    return await Promise.race([done, timer, quiet]);
   } finally {
     settled = true;
     URL.createObjectURL = origCreate;
