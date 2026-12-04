@@ -8,6 +8,11 @@ import { applyCvPrimary, restoreReplaced, useCvValue, type Conflict } from "../s
 import { careerGapNote, experienceMismatchNote, formatMonths } from "../shared/checks";
 import { candidateIdentity, sameCandidate, type Identity } from "../shared/identity";
 import { GENERATED_LABEL, textToPdf } from "../shared/textpdf";
+import { grabOriginalCv, type GrabResult } from "../shared/pageread/download";
+
+const GENERATED_SUFFIX = "-generated-from-resdex-profile.pdf";
+/** How long to wait for Resdex to hand over the file after Download CV is clicked. */
+const ORIGINAL_CV_WAIT_MS = 20000;
 import { profileToMarkdown } from "../shared/export/markdown";
 import { captureFrame, readableOrigin, readProfileFrames, type FrameCapture } from "../shared/pageread";
 import { readPdf, type PdfFile } from "../shared/pdf";
@@ -124,7 +129,9 @@ export class CaptureView {
             : urlKey(this.tabUrl) !== urlKey(this.profileUrl) ? "Capture this page"
             : this.autoReadKey === urlKey(this.profileUrl) ? "Read again" : "Read this page"),
         this.pdf ? null : h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getCv() },
-          working === "cv" ? "Getting CV…" : "Get attached CV")),
+          working === "cv" ? "Getting CV…" : "Get attached CV"),
+        this.pdf && !this.pdfIsGenerated() ? null : h("button", { type: "button", class: "btn link", disabled: !!working || this.busy, onclick: () => this.getOriginalCv() },
+          working === "original" ? "Getting original CV…" : "Get original CV")),
       message ? h("div", { class: message.bad ? "error" : "ok", role: "status" }, message.text) : null,
       message?.details?.length ? h("details", { class: "diag" }, h("summary", {}, "What the panel saw"),
         h("ul", {}, ...message.details.map((d) => h("li", {}, d)))) : null);
@@ -507,6 +514,59 @@ export class CaptureView {
       () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
   }
 
+  private pdfIsGenerated(): boolean {
+    return !!this.pdf?.name.endsWith(GENERATED_SUFFIX);
+  }
+
+  /**
+   * "Get original CV": clicks Resdex's own Download CV button and catches the file in the page
+   * (see download.ts), then attaches it in place of the generated one. Only on the recruiter's
+   * click: a download on Resdex may count against the account's CV download limit.
+   */
+  private getOriginalCv(): void {
+    const origin = readableOrigin(this.profileUrl);
+    const tabId = this.tabId;
+    if (!origin || this.busy || tabId === undefined) return;
+    if (urlKey(this.tabUrl) !== urlKey(this.profileUrl)) return this.readPage();
+    const gen = this.readGen;
+    chrome.permissions.request({ origins: [origin] }).then(
+      async (granted) => {
+        if (!granted) return this.renderPageBox({ text: "Uhire Capture needs your permission to read Naukri pages.", bad: true });
+        this.renderPageBox({ text: "Getting the original CV from Resdex. If Resdex asks you to confirm the download, confirm it." }, "original");
+        await this.originalCvNow(tabId, gen);
+      },
+      () => this.renderPageBox({ text: "Chrome did not allow reading this page.", bad: true }));
+  }
+
+  private async originalCvNow(tabId: number, gen: number): Promise<void> {
+    // The file must be for the candidate in this form: check the page first, in the profile frame.
+    const read = readProfileFrames(await this.captureFrames(tabId), new Date());
+    if (this.disposed || gen !== this.readGen) return;
+    if (!read.ok) return this.renderPageBox({ text: read.message, bad: true });
+    if (!sameCandidate(this.formIdentity, candidateIdentity(read.values))) return this.showOtherCandidate(candidateIdentity(read.values));
+    let res: GrabResult | undefined;
+    try {
+      const [out] = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [read.frameId] }, world: "MAIN", func: grabOriginalCv, args: [ORIGINAL_CV_WAIT_MS],
+      });
+      res = out?.result as GrabResult | undefined;
+    } catch (e) {
+      return this.renderPageBox({ text: `Could not run on this page: ${(e as Error).message}`, bad: true });
+    }
+    if (this.disposed || gen !== this.readGen) return;
+    if (!res) return this.renderPageBox({ text: "The page gave no answer. Reload Resdex and try again.", bad: true });
+    const kept = this.pdfIsGenerated() ? " The generated CV is kept." : "";
+    if (!res.ok) return this.renderPageBox({ text: `${res.reason}${kept}`, bad: true, details: res.seen });
+    const bytes = Uint8Array.from(atob(res.base64), (c) => c.charCodeAt(0));
+    if (res.kind !== "pdf") {
+      return this.renderPageBox({ text: `Resdex gave the original CV as a ${res.kind === "rtf" ? "RTF" : "Word"} file (${res.name}). `
+        + `Uhire takes PDF CVs only for now, so it cannot be saved with the candidate.${kept}`, bad: true });
+    }
+    const name = /\.pdf$/i.test(res.name) ? res.name : `${res.name.replace(/\.[a-z0-9]+$/i, "")}.pdf`;
+    this.renderPageBox({ text: `Original CV from Resdex attached (${name}).` });
+    await this.attach(new File([bytes], name, { type: "application/pdf" }));
+  }
+
   /**
    * Resdex shows the attached CV as text, not a file, and Uhire reads PDF CVs only: the text goes
    * into a plain PDF, which is then attached and read like any CV. Nothing is fetched from Naukri.
@@ -515,7 +575,7 @@ export class CaptureView {
     const name = [pageValues.firstName, pageValues.lastName].map((v) => String(v ?? "").trim()).filter(Boolean).join(" ");
     const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "candidate";
     const pdf = textToPdf(cvText, `${GENERATED_LABEL}${name ? ` - ${name}` : ""}`, name);
-    await this.attach(new File([pdf], `${slug}-generated-from-resdex-profile.pdf`, { type: "application/pdf" }));
+    await this.attach(new File([pdf], `${slug}${GENERATED_SUFFIX}`, { type: "application/pdf" }));
   }
 
   /** This page shows someone other than the candidate in this form. */
