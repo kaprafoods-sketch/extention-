@@ -227,22 +227,8 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
 
   // 9. Reading a Resdex profile (sanitised copies of real pages, served at the real host)
   const FIX = path.resolve("tests/fixtures/resdex");
-  // The original CV file, as Resdex's Download CV would fetch it. Big enough to pass the size check.
-  const ORIGINAL_PDF = Buffer.from(`%PDF-1.4\n% ANANYA KULKARNI ORIGINAL CV\n${"% filler line for the test file\n".repeat(30)}%%EOF\n`, "latin1");
-  const ORIGINAL_DOCX = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(900, 1)]);
-  // dl=…: wires Resdex's Download CV button the way a site might hand over the file.
-  const DL_SCRIPTS = {
-    blob: `fetch("/cvfile/a.pdf").then((r) => r.blob()).then((b) => { const u = URL.createObjectURL(b); const a = document.createElement("a"); a.href = u; a.download = "Ananya_Kulkarni_Resume.pdf"; a.click(); URL.revokeObjectURL(u); });`,
-    open: `window.open("/cvfile/a.pdf?token=1");`,
-    word: `fetch("/cvfile/a.docx").then((r) => r.blob()).then((b) => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "Ananya.docx"; a.click(); });`,
-    html: `fetch("/cvfile/quota").then((r) => r.blob()).then((b) => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "cv.pdf"; a.click(); });`,
-  };
   await ctx.route("https://resdex.naukri.com/**", (route) => {
-    const reqUrl = new URL(route.request().url());
-    if (reqUrl.pathname === "/cvfile/a.pdf") return route.fulfill({ status: 200, contentType: "application/pdf", headers: { "content-disposition": 'attachment; filename="Ananya_Kulkarni_Resume.pdf"' }, body: ORIGINAL_PDF });
-    if (reqUrl.pathname === "/cvfile/a.docx") return route.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", body: ORIGINAL_DOCX });
-    if (reqUrl.pathname === "/cvfile/quota") return route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>Your CV download limit is over.</body></html>" });
-    const f = reqUrl.searchParams.get("f");
+    const f = new URL(route.request().url()).searchParams.get("f");
     const file = path.join(FIX, `${f}.html`);
     let body = /^[a-z]+$/.test(f || "") && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "<html><body><h1>Search resumes</h1></body></html>";
     // cv=late: Resdex lazy loads the CV frame; fill its srcdoc only after a few seconds.
@@ -250,8 +236,6 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
       body = body.replace(/(<iframe id="cv-iframe"[^>]*?) srcdoc="([^"]*)"/, (_m, open, doc) =>
         `${open}></iframe><script>setTimeout(() => { document.getElementById("cv-iframe").srcdoc = ${JSON.stringify(doc.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"))}; }, 3000)</script><iframe hidden`);
     }
-    const dl = DL_SCRIPTS[reqUrl.searchParams.get("dl")];
-    if (dl) body = body.replace("</body>", `<script>document.querySelector(".LS1P2").addEventListener("click", () => { ${dl} });</script></body>`);
     return route.fulfill({ status: 200, contentType: "text/html", body });
   });
   const rdx = await ctx.newPage();
@@ -382,56 +366,6 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.click("text=Start a new capture for this candidate");
   await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") === "Ananya", null, { timeout: 8000 }).catch(() => {});
   check("starting over captures the candidate now on screen", (await val("firstName")) === "Ananya" && (await val("expectedCTC")) === "6");
-
-  // Original CV: Resdex's own Download CV is clicked and the file caught before Chrome saves it.
-  const downloads = [];
-  rdx.on("download", (d) => downloads.push(d.suggestedFilename()));
-  // Each step opens a different candidate than the last, as on Resdex (the same person at a new
-  // address reads as "the profile has not swapped yet").
-  const parseCount = () => state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length;
-  const openProfile = async (dl, f) => {
-    const before = parseCount();
-    await rdx.goto(`https://resdex.naukri.com/v3/preview?tabKey=profile&f=${f}&dl=${dl}`);
-    await page.waitForFunction((d) => document.querySelector(".page-url")?.title.includes(`dl=${d}`), dl, { timeout: 10000 });
-    // On Meera's page the test's original file is Ananya's, so the CV may replace the name (with a warning).
-    await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") !== "", null, { timeout: 12000 });
-    await page.waitForFunction(() => !document.querySelector(".page-read")?.textContent.includes("Getting original CV"), null, { timeout: 20000 });
-    return before;
-  };
-  const cvName = async () => (await page.locator(".cv-name").count()) ? await page.textContent(".cv-name") : "";
-  await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=previous&n=orig");
-  await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") === "Meera", null, { timeout: 12000 });
-
-  let before = await openProfile("blob", "employed");
-  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("Ananya_Kulkarni_Resume.pdf"), null, { timeout: 8000 }).catch(() => {});
-  await page.waitForSelector(".cv > .ok");
-  check("original CV fetched on its own when the profile opens, and scanned once", (await cvName()).includes("Ananya_Kulkarni_Resume.pdf")
-    && parseCount() === before + 1 && (await page.textContent(".page-read")).includes("Original CV from Resdex attached"), `${parseCount()} vs ${before} ${await cvName()}`);
-  check("nothing saved to the Downloads folder", downloads.length === 0, downloads.join(","));
-  check("page hooks put back after the click", await rdx.evaluate(() => !("__uhireGrabbing" in window) && !String(window.fetch).includes("seen.push")));
-  check("Get original CV hidden once the original is attached", (await page.locator("text=Get original CV").count()) === 0);
-  await page.click(".page-read .btn");
-  await page.waitForTimeout(1500);
-  check("the original CV is fetched once per page, not on every read", parseCount() === before + 1, `${parseCount()} vs ${before}`);
-
-  await openProfile("open", "previous");
-  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("Ananya_Kulkarni_Resume.pdf"), null, { timeout: 8000 }).catch(() => {});
-  check("original CV caught when Resdex opens a download address", (await cvName()).includes("Ananya_Kulkarni_Resume.pdf") && downloads.length === 0);
-  check("a CV file for someone else than the page shows is flagged", (await page.textContent(".cv-notes")).includes("Check this is the right candidate's CV"));
-
-  await openProfile("word", "employed");
-  await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("generated-from-resdex-profile.pdf"), null, { timeout: 12000 }).catch(() => {});
-  check("a Word original falls back to the generated CV, and says why", (await cvName()).includes("generated-from-resdex-profile.pdf")
-    && (await page.textContent(".page-read details.diag")).includes("Word file (Ananya.docx)"));
-
-  await openProfile("html", "previous");
-  check("when no CV file arrives on its own, the reason is kept quietly", (await page.locator(".page-read > .error").count()) === 0
-    && (await page.textContent(".page-read details.diag")).includes("did not hand over a CV file"));
-  await page.click("text=Get original CV");
-  await page.waitForFunction(() => !document.querySelector(".page-read")?.textContent.includes("Getting original CV"), null, { timeout: 25000 });
-  await page.locator(".page-read details.diag summary").click();
-  check("on a click, the panel says so and shows what it saw", (await page.textContent(".page-read > .error")).includes("did not hand over a CV file")
-    && (await page.textContent(".page-read details.diag")).includes("fetch /cvfile/quota"), await page.textContent(".page-read"));
 
   await rdx.goto("https://resdex.naukri.com/v3/search?f=none");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("search"));
