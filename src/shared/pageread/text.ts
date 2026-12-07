@@ -336,11 +336,11 @@ export function looksLikeProfile(text: string): boolean {
 
 // ---- layer 1: the text ---------------------------------------------------------------------
 
-export function parseResdexText(text: string, url: string, opts: { cvText?: string } = {}): TextProfile {
-  const all = toLines(text);
-  const warnings: string[] = [];
-
-  // Isolate the main profile. Start at the candidate, never the top of the page.
+/**
+ * Where the candidate's block starts and ends in the page's lines. `anchored` is false when the
+ * start could not be found: then the lines may begin with the recruiter's own header.
+ */
+function candidateRange(all: string[]): { start: number; end: number; anchored: boolean } {
   let start = findIdx(all, "candidate profile");
   let anchored = start !== -1;
   if (start === -1) {
@@ -361,6 +361,25 @@ export function parseResdexText(text: string, url: string, opts: { cvText?: stri
   const markers = END_MARKERS.map((m) => m.toLowerCase());
   let end = all.findIndex((l, i) => i > start && markers.some((m) => l.toLowerCase().startsWith(m)));
   if (end === -1) end = all.length;
+  return { start, end, anchored };
+}
+
+/**
+ * The candidate's own block of the page text, one line per line, for screening. Empty when the
+ * start of the candidate cannot be found, so the recruiter's header is never passed on.
+ */
+export function candidateText(text: string): string {
+  const all = toLines(text);
+  const { start, end, anchored } = candidateRange(all);
+  return anchored ? all.slice(start, end).join("\n") : "";
+}
+
+export function parseResdexText(text: string, url: string, opts: { cvText?: string } = {}): TextProfile {
+  const all = toLines(text);
+  const warnings: string[] = [];
+
+  // Isolate the main profile. Start at the candidate, never the top of the page.
+  const { start, end, anchored } = candidateRange(all);
   const L = all.slice(start, end);
 
   // ---- name ----

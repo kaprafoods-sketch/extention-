@@ -57,6 +57,11 @@ export class CaptureView {
   private autoReadKey = "";
   private pageNotesList: string[] = [];
   private pageDropped: Dropped[] = [];
+  /**
+   * The candidate's text from the last read of this page (their block and the attached CV text).
+   * Memory only: never in drafts, cleared on every page change. Screening reads it.
+   */
+  private pageText = "";
   /** Fields where the page and the CV differ: the only fields that carry a badge. */
   private flags = new Set<string>();
   /** The panel's own checks on the CV (experience mismatch, career gap, someone else's CV). */
@@ -125,6 +130,11 @@ export class CaptureView {
     await this.watchTabs();
     this.watchDownloads();
     await this.loadPage(this.tabUrl);
+  }
+
+  /** The candidate's text read from this page, for screening ("" until the page is read). */
+  get candidatePageText(): string {
+    return this.pageText;
   }
 
   dispose(): void {
@@ -305,6 +315,7 @@ export class CaptureView {
     this.renderCv(draft?.hadCv ? { text: "Draft restored. Attach the CV again, it is not kept in drafts." } : undefined);
     this.pageNotesList = [];
     this.pageDropped = [];
+    this.pageText = "";
     this.formIdentity = null;
     this.readGen++;
     this.renderPageBox();
@@ -658,6 +669,7 @@ export class CaptureView {
     this.formIdentity ??= who;
     this.lastRead = { key: urlKey(forUrl), who };
     this.autoReadKey = urlKey(forUrl);
+    if (read.profileText) this.pageText = read.profileText;
 
     // Remarks are the recruiter's to write: what the page offers for them is added on save only.
     const { remarks: found, ...readValues } = read.values;

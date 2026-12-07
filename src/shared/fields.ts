@@ -143,6 +143,11 @@ export const FIELDS: readonly FieldDef[] = [
 /** Sent with the capture but never shown as an input. */
 export const HIDDEN_KEYS = ["resumeText"] as const;
 export const RESUME_TEXT_MAX = 5000;
+/**
+ * The candidate's text read from the page (profile block plus attached CV text), kept in the
+ * panel's memory only. The screening API takes up to this many characters as `resumeText`.
+ */
+export const SCREEN_TEXT_MAX = 30000;
 
 export const FIELD_BY_KEY: ReadonlyMap<string, FieldDef> = new Map(FIELDS.map((f) => [f.key, f]));
 
