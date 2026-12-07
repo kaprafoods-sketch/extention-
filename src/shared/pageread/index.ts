@@ -1,9 +1,9 @@
 /** Turns the page in the recruiter's tab into form values. Runs in the side panel. */
-import { RESUME_TEXT_MAX, type FormValues } from "../fields";
+import { RESUME_TEXT_MAX, SCREEN_TEXT_MAX, type FormValues } from "../fields";
 import { normalizeValues, type Dropped } from "../normalize";
-import { notAProfileMessage, pickProfileFrame, profileDiagnostics, type FrameCapture } from "./frames";
+import { hasProfileStructure, notAProfileMessage, pickProfileFrame, profileDiagnostics, type FrameCapture } from "./frames";
 import { interpretResdex, snapshotResdex, type PageReadResult } from "./resdex";
-import { interpretResdexText, looksLikeProfile, parseResdexText } from "./text";
+import { candidateText, interpretResdexText, looksLikeProfile, parseResdexText } from "./text";
 
 export { readableOrigin, READABLE_ORIGINS } from "./hosts";
 export { captureFrame, pickProfileFrame, profileDiagnostics, type FrameCapture } from "./frames";
@@ -18,6 +18,11 @@ export type FramesRead =
       ok: true; values: FormValues; dropped: Dropped[]; notes: string[]; frameId: number; reader: "structure" | "text"; diagnostics: string[];
       /** The attached CV's text, when it has loaded. The panel turns it into a PDF and reads it as the CV. */
       cvText: string | null;
+      /**
+       * The candidate's own text on the page (their block, then the attached CV text), capped at
+       * SCREEN_TEXT_MAX. Kept in the panel's memory for screening, never stored.
+       */
+      profileText: string;
     }
   | { ok: false; message: string; diagnostics: string[] };
 
@@ -74,6 +79,20 @@ export function finishRead(merged: PageReadResult, now: Date = new Date()): { va
 }
 
 /**
+ * The candidate's text for screening. Inside the profile container (`main#cv-main-content`) the
+ * frame text is the candidate's already; elsewhere only the block from the candidate's name to
+ * the end markers is kept, and nothing when that start cannot be found (the text may then open
+ * with the recruiter's own header).
+ */
+export function profileTextOf(frame: FrameCapture, cvText: string | null): string {
+  const lines = (t: string) => t.split(/\r?\n/).map((l) => l.replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").trim()).filter(Boolean).join("\n");
+  const block = candidateText(frame.text) || (hasProfileStructure(frame.html) ? lines(frame.text) : "");
+  const cv = cvText ? lines(cvText) : "";
+  const joined = [block, cv ? `Attached CV:\n${cv}` : ""].filter(Boolean).join("\n\n");
+  return joined.slice(0, SCREEN_TEXT_MAX);
+}
+
+/**
  * Reads the candidate from every frame of the tab (captured with `captureFrame`). Picks the
  * frame holding the profile, runs the structure reader on its HTML and the text reader on its
  * visible text, and merges them with the structure reader winning.
@@ -87,11 +106,13 @@ export function readProfileFrames(frames: readonly FrameCapture[], now: Date = n
   const text = looksLikeProfile(frame.text)
     ? interpretResdexText(parseResdexText(frame.text, frame.url, cvFrameText ? { cvText: cvFrameText } : {}))
     : null;
+  const profileText = profileTextOf(frame, cvFrameText ?? null);
   const diagnostics = [
     `frame ${frame.frameId} of ${frames.length}`,
     `structure reader: ${structure ? "read the profile" : "no profile container"}`,
     `text reader: ${text ? "read the profile" : "text does not look like a profile"}`,
     cvFrameText ? `attached CV text read (${cvFrameText.length} characters)` : "attached CV text not loaded yet",
+    `candidate text kept for screening: ${profileText.length} characters`,
     ...profileDiagnostics(frame.text),
   ];
   if (!structure && !text) {
@@ -100,5 +121,5 @@ export function readProfileFrames(frames: readonly FrameCapture[], now: Date = n
   }
 
   const { values, dropped, notes } = finishRead(mergeReads(structure, text), now);
-  return { ok: true, values, dropped, notes, frameId: frame.frameId, reader: structure ? "structure" : "text", diagnostics, cvText: cvFrameText ?? null };
+  return { ok: true, values, dropped, notes, frameId: frame.frameId, reader: structure ? "structure" : "text", diagnostics, cvText: cvFrameText ?? null, profileText };
 }
