@@ -52,7 +52,7 @@ const SCREEN_PROFILE_KEYS = ["currentCompany", "currentDesignation", "employment
   "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
   "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [], screens: [], screen429: false, screenDelay: 0,
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [], screens: [], screen429: false, screen502: false, screenDelay: 0,
   chats: [], chatClears: [], chatDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -103,6 +103,7 @@ const server = http.createServer((req, res) => {
     }
     if (url.pathname === "/api/v1/ext/screen") {
       state.screens.push(body);
+      if (state.screen502) return env(res, 502, { message: "Screening could not finish. Try again in a minute." });
       if (state.screen429) return env(res, 429, { message: "You have used this hour's screenings.", data: { retryAfter: 3 } });
       const verdict = { screeningId: `s${state.screens.length}`, jobRoleId: body.jobRoleId, tier: "STRONG SHORTLIST", matchScore: 82,
         summary: ["Four years of credit risk analytics in BFSI."], strengths: ["SAS and SQL scorecards"], gaps: ["No Basel exposure shown"],
@@ -551,6 +552,27 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.click(".tab >> text=Capture");
   check("back on Capture, the form is as it was", await page.locator("#copilot").isHidden() && (await val("expectedCTC")) === "9"
     && (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && (await page.locator(".verdict").count()) === 1);
+
+  // A verdict belongs to one role: another role hides it, and coming back shows it again.
+  await page.click(".verdict-actions >> text=Screen for another role");
+  await page.waitForSelector(".role-picker:not([hidden]) .role-row");
+  check("Screen for another role opens the role picker", true);
+  await page.click(".role-row >> text=Data Engineer");
+  await page.waitForFunction(() => !document.querySelector(".verdict") && !!document.querySelector(".screen-btn"));
+  check("changing the role clears the verdict from view", (await page.textContent(".screen-head")).includes("PO-2A9QX1"));
+  state.screen502 = true;
+  await page.click(".screen-btn");
+  await page.waitForSelector(".screen .notice.bad");
+  check("502 shows the server's message with Try again", (await page.textContent(".screen .notice.bad")).includes("Screening could not finish. Try again in a minute.")
+    && (await page.locator(".screen .notice.bad .btn.link").textContent()) === "Try again");
+  state.screen502 = false;
+  await page.click(".screen .notice.bad .btn.link");
+  await page.waitForSelector(".verdict");
+  check("Try again screens for the new role", state.screens.at(-1).jobRoleId === "r2" && (await page.textContent(".verdict-top")).includes("for PO-2A9QX1"));
+  await page.click(".role-head .btn.link");
+  await page.click(".role-row >> text=Credit Risk Analyst");
+  await page.waitForFunction(() => /for PO-7F3K2M/.test(document.querySelector(".verdict-top")?.textContent || ""));
+  check("back on the first role, its own verdict shows again", (await page.textContent(".score-label")) === "JD match 82 / 100");
   // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
