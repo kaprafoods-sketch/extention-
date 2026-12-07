@@ -1,6 +1,6 @@
 /** Client for the Uhire Capture API. Every response shares one envelope; `success` is read first. */
 import { API_BASE } from "./config";
-import type { Platform } from "./fields";
+import { ROLE_LIST_LIMIT, ROLE_LIST_LIMIT_MAX, type Platform } from "./fields";
 import type { ParsedCv } from "./normalize";
 import type { Captured } from "./validate";
 
@@ -14,6 +14,10 @@ export type ApiResult<T> =
       message: string;
       data: Record<string, unknown>;
       unpaired: boolean;       // token is dead: clear it and show pairing
+      /** The response had no JSON envelope (a gateway page, or a server without the endpoint). */
+      noEnvelope: boolean;
+      /** 429: seconds until the recruiter can try again, from `data.retryAfter`. */
+      retryAfter?: number;
     };
 
 export interface CaptureBody {
@@ -34,11 +38,14 @@ const GENERIC = "Something went wrong, try again";
 const SHORT_TIMEOUT = 30_000;
 const LONG_TIMEOUT = 150_000;   // AI parsing and PDF uploads
 
-interface CallOpts { method?: "GET" | "POST"; token?: string | null; body?: unknown; timeoutMs?: number; signal?: AbortSignal }
+interface CallOpts { method?: "GET" | "POST" | "DELETE"; token?: string | null; body?: unknown; timeoutMs?: number; signal?: AbortSignal }
 
 async function call<T>(path: string, opts: CallOpts = {}): Promise<ApiResult<T>> {
-  const fail = (status: number, message: string, data: Record<string, unknown> = {}): ApiResult<T> =>
-    ({ ok: false, status, message, data, unpaired: status === 401 });
+  const fail = (status: number, message: string, data: Record<string, unknown> = {}, noEnvelope = false): ApiResult<T> => {
+    const wait = status === 429 ? Number(data.retryAfter) : NaN;
+    return { ok: false, status, message, data, unpaired: status === 401, noEnvelope,
+      ...(Number.isFinite(wait) && wait >= 0 ? { retryAfter: Math.ceil(wait) } : {}) };
+  };
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new DOMException("timeout", "TimeoutError")), opts.timeoutMs ?? SHORT_TIMEOUT);
@@ -73,10 +80,11 @@ async function call<T>(path: string, opts: CallOpts = {}): Promise<ApiResult<T>>
   const message = env && typeof env.message === "string" ? env.message : "";
 
   if (env?.success === true && res.ok) return { ok: true, status: res.status, message, data: data as T };
-  if (res.status === 413) return fail(413, "This is too large to send. Try a smaller CV file.");
-  // 5xx text is for engineers, except the 502 from CV parsing which is written for the recruiter.
+  if (res.status === 413) return fail(413, "This is too large to send. Try a smaller CV file.", {}, !env);
+  // 5xx text is for engineers, except the 502 from CV parsing, screening and Copilot, which is
+  // written for the recruiter. A 429 message is shown as it is.
   const text = res.status >= 500 && res.status !== 502 ? GENERIC : message || GENERIC;
-  return fail(res.status, text, data);
+  return fail(res.status, text, data, !env);
 }
 
 export const api = {
@@ -99,4 +107,14 @@ export const api = {
 
   capture: (token: string, body: CaptureBody) =>
     call<CaptureSaved>("/api/v1/ext/capture", { method: "POST", token, timeoutMs: LONG_TIMEOUT, body }),
+
+  // ---- v2 -------------------------------------------------------------------------------
+
+  /** Roles assigned to the recruiter. `q` matches title, job code and client name. Read with parseRoleList. */
+  listJobRoles: (token: string, q: string, signal?: AbortSignal, limit = ROLE_LIST_LIMIT) =>
+    call<unknown>(`/api/v1/ext/job-roles?q=${encodeURIComponent(q.trim())}&limit=${Math.min(Math.max(1, Math.floor(limit)), ROLE_LIST_LIMIT_MAX)}`, { token, signal }),
+
+  /** One role in full. 404 "Job role not found" when it is gone or no longer assigned. Read with parseRole. */
+  getJobRole: (token: string, id: string, signal?: AbortSignal) =>
+    call<unknown>(`/api/v1/ext/job-roles/${encodeURIComponent(id)}`, { token, signal }),
 };

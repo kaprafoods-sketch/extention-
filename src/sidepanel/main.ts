@@ -4,10 +4,13 @@ import { todayOnly } from "../shared/review";
 import { CaptureView } from "./capture";
 import { fill, h } from "./dom";
 import { renderPair } from "./pair";
+import { RoleBar } from "./roles";
 
 const header = document.getElementById("who")!;
 const main = document.getElementById("main")!;
+const roleSlot = document.getElementById("rolebar")!;
 let view: CaptureView | null = null;
+let roles: RoleBar | null = null;
 
 let shown: { user: PairedUser; offline: boolean } | null = null;
 
@@ -27,6 +30,8 @@ async function showHeader(user: PairedUser | null, offline = false): Promise<voi
 async function unpair(message?: string): Promise<void> {
   view?.dispose();
   view = null;
+  roles?.dispose();
+  roles = null;
   await clearAuth();
   void showHeader(null);
   renderPair(main, (auth) => void showCapture(auth), message);
@@ -35,6 +40,11 @@ async function unpair(message?: string): Promise<void> {
 async function showCapture(auth: Auth, offline = false): Promise<void> {
   void showHeader(auth.user, offline);
   view?.dispose();
+  roles?.dispose();
+  // The role bar works on its own; capture never waits for it (an older server has no roles).
+  roles = new RoleBar(auth.token, (message) => void unpair(message));
+  roleSlot.replaceChildren(roles.el);
+  void roles.start();
   view = new CaptureView(main, auth.token, (message) => void unpair(message),
     () => { if (shown) void showHeader(shown.user, shown.offline); });
   await view.start();
