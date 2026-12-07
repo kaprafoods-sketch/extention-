@@ -86,6 +86,8 @@ replace the personal data the same way, and never commit a real candidate's page
 | `src/shared/roles.ts` | Reads job roles from the server's answers, today's first. |
 | `src/shared/screening.ts` | Builds the screening request (whitelist, redaction, PDF or text) and reads the verdict. |
 | `src/sidepanel/screen.ts` | The screening box and verdict card on the capture screen. |
+| `src/shared/copilot.ts` | Copilot reply and usage, and the message with personal details left out. |
+| `src/sidepanel/copilot.ts` | The Copilot tab. |
 | `src/sidepanel/roles.ts` | The role bar: picker, stored role, role card and search string. |
 | `src/shared/errors.ts` | Maps 400 responses onto fields. |
 | `src/shared/storage.ts` | Token and drafts in `chrome.storage.local`. |
@@ -141,6 +143,15 @@ replace the personal data the same way, and never commit a real candidate's page
 - **Add verdict to remarks** adds one line ("Screened for PO-7F3K2M: STRONG SHORTLIST, 82") when Remarks has room, marked typed. It is not added twice. This is the only way a verdict reaches a save; the capture body itself is unchanged.
 - **Screen again** appears once the screened fields, page text or CV change. **Screen for another role** opens the role picker.
 - **States**: a loading skeleton with "Screening…"; 429 shows the server's message and counts down `retryAfter` before the button comes back; 400 and 502 show the server's message with Try again; offline says so; 404 means the role is gone, so the role bar is cleared.
+
+## Copilot (v2)
+
+- **Two tabs, Capture and Copilot.** Switching only hides one and shows the other, so the form, its draft and anything typed stay as they were. Ctrl+Enter does not save while Copilot is open; Alt+Shift+C brings the Capture tab back. On a server without v2 there are no tabs.
+- **About the chosen role.** Without a role, Copilot asks for one. Each message sends the role id, the message, and the screening on the capture screen when one is showing for this page and role. A "This profile" chip shows when it is attached; × detaches it, "Attach this profile" brings it back.
+- **No personal details.** The candidate's name, email, phone numbers, date of birth and PAN (from the form) are blanked out of the recruiter's message before it is sent, and the message says so underneath.
+- **Plain text.** Messages and replies are shown as text with their line breaks. Nothing from the server is ever inserted as HTML.
+- **Usage** ("4 of 40 this hour") from the last reply, **Clear chat** (clears the role's conversation on the server), Enter sends, Shift+Enter adds a line, the box is disabled while waiting. 429 counts down before Send comes back; 400 and 502 show the server's message and put the unanswered message back in the box; 404 clears the role.
+- **Memory only.** The transcript is kept per role for this panel session. Nothing from the chat is written to storage.
 
 ## Page reading (Naukri and Resdex)
 

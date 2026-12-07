@@ -3,6 +3,7 @@ import { API_BASE } from "./config";
 import { ROLE_LIST_LIMIT, ROLE_LIST_LIMIT_MAX, type Platform } from "./fields";
 import type { ParsedCv } from "./normalize";
 import type { ScreenBody } from "./screening";
+import type { CopilotBody } from "./copilot";
 import type { Captured } from "./validate";
 
 export interface PairedUser { fullName: string; email: string }
@@ -39,6 +40,7 @@ const GENERIC = "Something went wrong, try again";
 const SHORT_TIMEOUT = 30_000;
 const LONG_TIMEOUT = 150_000;   // AI parsing and PDF uploads
 const SCREEN_TIMEOUT = 150_000;
+const COPILOT_TIMEOUT = 90_000;
 
 interface CallOpts { method?: "GET" | "POST" | "DELETE"; token?: string | null; body?: unknown; timeoutMs?: number; signal?: AbortSignal }
 
@@ -126,4 +128,12 @@ export const api = {
    */
   screen: (token: string, body: ScreenBody, signal?: AbortSignal) =>
     call<unknown>("/api/v1/ext/screen", { method: "POST", token, timeoutMs: SCREEN_TIMEOUT, body, signal }),
+
+  /** One Copilot message about a role (and a screening, when attached). Read with parseCopilotReply. */
+  copilotChat: (token: string, body: CopilotBody, signal?: AbortSignal) =>
+    call<unknown>("/api/v1/ext/copilot/chat", { method: "POST", token, timeoutMs: COPILOT_TIMEOUT, body, signal }),
+
+  /** Clears the Copilot conversation for a role on the server. */
+  copilotClear: (token: string, jobRoleId: string) =>
+    call<unknown>(`/api/v1/ext/copilot/chat?jobRoleId=${encodeURIComponent(jobRoleId)}`, { method: "DELETE", token }),
 };

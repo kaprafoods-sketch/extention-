@@ -135,6 +135,8 @@ export class CaptureView {
     this.tabListeners.push(() => window.removeEventListener("pagehide", flush), () => document.removeEventListener("visibilitychange", flush));
     // Keyboard first: Ctrl+Enter (Cmd+Enter) saves, Alt+Shift+C reads the page again.
     const onKey = (e: KeyboardEvent) => {
+      // On the Copilot tab the capture screen is hidden: its shortcuts are off.
+      if (this.root.hidden) return;
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void this.save(); }
       else if (e.altKey && e.shiftKey && e.code === "KeyC") { e.preventDefault(); this.captureShortcut(); }
     };
@@ -148,6 +150,16 @@ export class CaptureView {
     await this.watchTabs();
     this.watchDownloads();
     await this.loadPage(this.tabUrl);
+  }
+
+  /** The screening showing for this page and role (Copilot attaches it). Null on the Saved screen. */
+  shownScreening(): { screeningId: string; label: string } | null {
+    return this.body.contains(this.form.el) ? this.screen.shownScreening() : null;
+  }
+
+  /** The form's current values (Copilot keeps the candidate's personal details out of messages). */
+  formValues(): FormValues {
+    return this.form.getValues();
   }
 
   /** The candidate's text read from this page, for screening ("" until the page is read). */
