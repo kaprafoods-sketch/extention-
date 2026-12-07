@@ -1,6 +1,6 @@
 {
   "name": "uhire-capture",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Uhire Capture: save candidates from any profile page into Uhire",

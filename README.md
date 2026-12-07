@@ -28,6 +28,15 @@ What works today:
   (kept on this computer only), and the next Naukri profile opened starts its own capture.
 - Pairing goes through on the sixth character, and the pairing screen shows the one-time setup
   (Naukri pages, downloads, file URL access) with where each one stands.
+- Job role bar (v2): pick one of your assigned roles, see its details, and copy its Naukri search
+  string to paste into Naukri yourself. The extension never runs a search or clicks anything there.
+- Screening (v2): screen the profile on screen against the chosen role and get a tier, a JD match
+  score and the reasons. A verdict belongs to one page and one role, never changes the form, never
+  blocks Save, and can be added to Remarks by hand.
+- Copilot (v2): a chat about the chosen role, with the screened profile attached as context when
+  there is one. Transcripts stay in the panel's memory only.
+- On a server without the v2 endpoints, the role bar, screening and Copilot stay hidden and v1
+  works as before.
 
 Not built yet: reading Naukri public profiles, LinkedIn and GitHub pages. There the recruiter fills
 the form from the CV and by hand.
@@ -59,8 +68,9 @@ The host permission in the manifest follows `VITE_API_BASE`.
 npm test
 ```
 
-Unit tests for validation, the CV normaliser, the Resdex reading rules, error mapping and the API
-client.
+Unit tests for validation, the CV normaliser, the Resdex reading rules, error mapping, the API
+client, and the v2 rules: role parsing, the screening body whitelist and redaction, verdict parsing,
+and Copilot messages.
 
 ```bash
 npm run e2e
@@ -68,7 +78,11 @@ npm run e2e
 
 Loads the built extension in Chromium and walks the whole flow against a local stand-in for the
 API (`e2e/run.cjs`). It also serves the two pages in `tests/fixtures/resdex` at the real Resdex
-address and reads them through the panel. Needs Playwright and its Chromium available to Node.
+address and reads them through the panel. The stand-in also serves the v2 endpoints (job roles,
+screen, Copilot chat and clear), so the run covers picking a role, copying its search string,
+screening, a verdict clearing on a page or role change, adding a verdict to Remarks, a Copilot reply,
+429 and 502 on screen, and an older server where the v2 features stay hidden. Needs Playwright and
+its Chromium available to Node.
 
 `tests/fixtures/resdex` holds copies of real Resdex profile pages with Resdex's markup kept and every
 personal detail replaced with fake values. When Resdex changes its layout, save a fresh profile page,
