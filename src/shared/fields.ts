@@ -155,6 +155,32 @@ export const SCREEN_TEXT_MAX = 30000;
 export const ROLE_LIST_LIMIT = 30;
 export const ROLE_LIST_LIMIT_MAX = 50;
 
+/** POST /ext/screen: the verdict tiers, best first. */
+export const SCREEN_TIERS = ["MUST INTERVIEW", "STRONG SHORTLIST", "GOOD BACKUP", "MAYBE", "REJECT"] as const;
+export type ScreenTier = (typeof SCREEN_TIERS)[number];
+
+/**
+ * The only form fields sent to screening as `profile`, exactly as the contract lists them. Name,
+ * email, mobile, date of birth, gender and PAN are not here and never go to screening or Copilot.
+ */
+export const SCREEN_PROFILE_KEYS = [
+  "currentCompany", "currentDesignation", "employmentType", "totalExperienceMonths", "relevantExperienceMonths",
+  "relevantExperience", "industryExperience", "domainExperience", "skills", "clientFacingExposure",
+  "teamHandlingExposure", "currentLocation", "preferredLocations", "openToRelocate", "shiftPreference",
+  "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays", "noticePeriodServing", "ugDegree",
+  "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications",
+] as const;
+
+/** Form fields that are personal. They are also blanked out of any page text sent to screening. */
+export const PERSONAL_KEYS = ["firstName", "middleName", "lastName", "email", "primaryMobile", "altMobile", "dob", "gender", "panNumber"] as const;
+
+export const SCREEN_PROFILE_URL_MAX = 500;
+export const SCREEN_FILENAME_MAX = 150;
+export const SCREEN_SCORE_MAX = 100;
+
+/** POST /ext/copilot/chat: the longest message. */
+export const COPILOT_MESSAGE_MAX = 2000;
+
 export const FIELD_BY_KEY: ReadonlyMap<string, FieldDef> = new Map(FIELDS.map((f) => [f.key, f]));
 
 export const UG_ROW = ["ugSpecialization", "ugInstitute", "ugYearOfPassing", "ugMode"] as const;

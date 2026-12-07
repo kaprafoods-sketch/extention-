@@ -47,7 +47,12 @@ const ROLES = [
 const ROLES_SEARCH = ROLES[0].naukriSearchString;
 const summaryOf = ({ id, jobCode, title, clientName, bandLevel, locations, today }) => ({ id, jobCode, title, clientName, bandLevel, locations, today });
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [] };
+const SCREEN_PROFILE_KEYS = ["currentCompany", "currentDesignation", "employmentType", "totalExperienceMonths", "relevantExperienceMonths",
+  "relevantExperience", "industryExperience", "domainExperience", "skills", "clientFacingExposure", "teamHandlingExposure", "currentLocation",
+  "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
+  "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
+
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [], screens: [], screen429: false, screenDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
@@ -84,6 +89,14 @@ const server = http.createServer((req, res) => {
       if (!role) return env(res, 404, { message: "Job role not found" });
       const { today, ...full } = role;
       return env(res, 200, { data: full });
+    }
+    if (url.pathname === "/api/v1/ext/screen") {
+      state.screens.push(body);
+      if (state.screen429) return env(res, 429, { message: "You have used this hour's screenings.", data: { retryAfter: 3 } });
+      const verdict = { screeningId: `s${state.screens.length}`, jobRoleId: body.jobRoleId, tier: "STRONG SHORTLIST", matchScore: 82,
+        summary: ["Four years of credit risk analytics in BFSI."], strengths: ["SAS and SQL scorecards"], gaps: ["No Basel exposure shown"],
+        mustHaveMissing: ["Credit risk scorecards"], benchmarkUsed: true, benchmarkCount: 5, screenedAt: new Date().toISOString() };
+      return setTimeout(() => env(res, 200, { data: verdict }), state.screenDelay);
     }
     if (url.pathname === "/api/v1/ext/me") return env(res, 200, { data: { fullName: "Priya Verma", email: "priya@uhire.in" } });
     if (url.pathname === "/api/v1/ext/candidate-exists") {
@@ -457,6 +470,29 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("between jobs: past employer and ₹ 0 left empty and explained", (await val("currentCompany")) === "" && (await val("currentCTC")) === ""
     && /past job/.test(notes2) && /₹ 0/.test(notes2) && (await val("firstName")) === "Meera" && (await val("ugDegree")) === "BA", notes2.slice(0, 120));
   check("typed values are never overwritten by a page read", (await val("expectedCTC")) === "9" && (await src("expectedCTC")) === "typed");
+
+  // Screening (v2): the chosen role is Credit Risk Analyst (PO-7F3K2M).
+  await page.waitForSelector(".screen:not([hidden]) .screen-btn:not([disabled])");
+  await page.click(".screen-btn");
+  await page.waitForSelector(".verdict");
+  const screened = state.screens.at(-1);
+  const verdictText = await page.textContent(".verdict");
+  check("screening shows the tier, the JD match bar, the basis and the fixed line", (await page.textContent(".verdict .tier")) === "STRONG SHORTLIST"
+    && (await page.textContent(".score-label")) === "JD match 82 / 100" && verdictText.includes("Based on 5 interviewed profiles")
+    && verdictText.includes("A verdict means open and read. It never rejects anyone.") && verdictText.includes("Credit risk scorecards"), verdictText.slice(0, 160));
+  check("screening sends the role, whitelisted fields and the page text without personal details", screened.jobRoleId === "r1" && screened.platform === "resdex"
+    && screened.profileUrl === "https://resdex.naukri.com/v3/preview" && Object.keys(screened.profile).every((k) => SCREEN_PROFILE_KEYS.includes(k))
+    && screened.profile.expectedCTC === 9 && typeof screened.resumeText === "string" && screened.resumeText.length > 50
+    && !/meera|iyer|@|1999/i.test(JSON.stringify(screened)) && !("resumePdfBase64" in screened), JSON.stringify(screened).slice(0, 200));
+  check("screening leaves the form alone", (await val("remarks")) === "" && (await val("expectedCTC")) === "9");
+  const draftVerdicts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
+  check("the verdict is kept in this page's draft under the role", Object.entries(draftVerdicts.drafts || {}).some(([k, d]) => k.includes("f=previous") && d.verdicts?.r1?.verdict.tier === "STRONG SHORTLIST"));
+  check("no Screen again while nothing has changed", (await page.locator(".screen-again").count()) === 0);
+  await page.click(".add-verdict");
+  check("Add verdict to remarks adds one line, marked typed", (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && (await src("remarks")) === "typed");
+  await page.click(".add-verdict");
+  check("the same verdict is not added twice", (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && /already in Remarks/.test(await page.textContent(".verdict")));
+  await shot("08d-verdict");
   // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
@@ -469,6 +505,13 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("page value can be put back, and the field is no longer flagged", (await val("firstName")) === "Meera" && (await src("firstName")) === "page"
     && !(await field("firstName").getAttribute("class")).includes("flag"));
   await shot("09-cv-primary");
+  check("Screen again is offered once the CV changed the form", (await page.locator(".screen-again").count()) === 1);
+  // A screening still running when the recruiter moves on is dropped, not shown on the next page.
+  state.screenDelay = 2500;
+  const screensBefore = state.screens.length;
+  await page.click(".screen-again");
+  await page.waitForSelector(".screen-loading");
+  check("screening shows a loading state", (await page.textContent(".screen-loading")).includes("Screening…"));
 
   // Resdex lazy loads the CV frame: the panel looks again for a few seconds.
   // The form holds typed work, so the panel asks; the read button itself captures the new page
@@ -479,6 +522,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.click(".page-read .btn");
   await page.waitForFunction(() => document.querySelector(".page-url")?.title.includes("cv=late"));
   check("the read button captures the page the tab is on, no dead end", !(await page.textContent(".page-read")).includes("Go back"));
+  check("changing page clears the verdict from view", (await page.locator(".verdict, .screen-loading").count()) === 0 && state.screens.length === screensBefore + 1);
   await page.waitForFunction(() => (document.querySelector('.field[data-key="firstName"] input')?.value || "") === "Ananya");
   await page.waitForSelector(".page-read > .ok");
   await page.waitForTimeout(800);
@@ -490,6 +534,20 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("generated-from-resdex-profile.pdf"), null, { timeout: 12000 }).catch(() => {});
   check("lazy loaded CV text used once it appears", (await page.locator(".cv-name").count()) === 1);
   await page.waitForSelector(".cv > .ok");
+  await page.waitForTimeout(1500);
+  const lateDrafts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
+  check("a verdict that arrives after the page changed is dropped", (await page.locator(".verdict").count()) === 0
+    && !Object.entries(lateDrafts.drafts || {}).some(([k, d]) => k.includes("cv=late") && d.verdicts));
+  state.screenDelay = 0;
+  // 429: the server's message and a countdown; the button waits.
+  state.screen429 = true;
+  await page.click(".screen-btn");
+  await page.waitForSelector(".screen .countdown");
+  check("429 shows the server's message and a countdown, and the button waits", (await page.textContent(".screen .notice")).includes("You have used this hour's screenings.")
+    && /Try again in 0:0[0-3]/.test(await page.textContent(".countdown")) && await page.locator(".screen-btn").isDisabled());
+  state.screen429 = false;
+  await page.waitForSelector(".screen-btn:not([disabled])", { timeout: 6000 });
+  check("after the countdown the button is back", (await page.locator(".screen .countdown").count()) === 0);
 
   // Single page app: the address changes before the next candidate's content arrives.
   const mainOf = (f) => /<main[\s\S]*<\/main>/.exec(fs.readFileSync(path.join(FIX, `${f}.html`), "utf8"))[0];
@@ -569,7 +627,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.reload();
   await page.waitForSelector(".form");
   await page.waitForFunction(() => document.querySelector(".rolebar")?.hidden === true, null, { timeout: 5000 }).catch(() => {});
-  check("older server: role bar hidden, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true) && (await save.count()) === 1);
+  check("older server: role bar and screening hidden, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true && document.querySelector(".screen")?.hidden === true) && (await save.count()) === 1);
   state.noV2 = false;
 
   // 10. Revoked pairing

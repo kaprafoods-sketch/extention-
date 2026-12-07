@@ -84,6 +84,8 @@ replace the personal data the same way, and never commit a real candidate's page
 | `src/shared/pageread/` | Reads a Resdex profile: copies strings out of the page, then turns them into form values through the same checks as a CV. |
 | `src/shared/api.ts` | The API calls and the response envelope (with `retryAfter` on 429 and `noEnvelope` for an older server). |
 | `src/shared/roles.ts` | Reads job roles from the server's answers, today's first. |
+| `src/shared/screening.ts` | Builds the screening request (whitelist, redaction, PDF or text) and reads the verdict. |
+| `src/sidepanel/screen.ts` | The screening box and verdict card on the capture screen. |
 | `src/sidepanel/roles.ts` | The role bar: picker, stored role, role card and search string. |
 | `src/shared/errors.ts` | Maps 400 responses onto fields. |
 | `src/shared/storage.ts` | Token and drafts in `chrome.storage.local`. |
@@ -128,6 +130,17 @@ replace the personal data the same way, and never commit a real candidate's page
 - **Role card.** Folds open under the bar: client, band, locations, must-have skills and green signals as chips, and the Naukri search string with **Copy** ("Copied" for 2 seconds). The panel never pastes it or runs a search on Naukri. A role without one says "No search string on this role yet."
 - **Older server.** If `GET /ext/job-roles` answers 404 without the JSON envelope, the server has no v2 yet: the role bar stays hidden and capture works as before.
 - **Limits** (list size 30, at most 50) are in `fields.ts`; timings (300 ms, 2 s) in `config.ts`.
+
+## Screening (v2)
+
+- **Screen for this role.** In the capture screen, under the CV. Enabled once a role is chosen and there is something to screen: skills in the form, page text, or an attached CV. Otherwise a short hint says what is missing. Screening only reads the form: it never changes a field and never blocks Save.
+- **What is sent** (`POST /ext/screen`, `shared/screening.ts`): the role id, platform, the short profile link, and `profile` built from `SCREEN_PROFILE_KEYS` in `fields.ts` (the contract's list exactly) through the same per field check as a save. A value that would fail that check is left out. The attached PDF goes when the body stays under 9.8 MB; otherwise the page text goes as `resumeText` (up to 30000 characters).
+- **Personal details never go.** Name, email, mobile, date of birth, gender and PAN are not in the whitelist. The page text has them blanked out before it is sent: the candidate's name parts as whole words, every email, every phone-like number, their date of birth however it is written, any PAN, and lines labelled Date of Birth, Gender, PAN, Marital status, Mobile or Email. A unit test fills every field and checks none of it reaches the body. **The attached PDF goes as it is**: it cannot be redacted reliably in the browser, so Uhire's backend has to keep personal details out of what it sends to the AI.
+- **The verdict** shows the tier, "JD match 82 / 100" as a small bar (never a headline number), the summary, strengths, gaps, missing must-haves, and "Based on 5 interviewed profiles" or "Based on the job description only", with the fixed line "A verdict means open and read. It never rejects anyone." REJECT is styled neutral.
+- **One page, one role.** A verdict is kept in that page's draft under the role id. It shows only while the form is on that page and that role is chosen. A screening still running when the page or role changes is cancelled, and a late answer is dropped.
+- **Add verdict to remarks** adds one line ("Screened for PO-7F3K2M: STRONG SHORTLIST, 82") when Remarks has room, marked typed. It is not added twice. This is the only way a verdict reaches a save; the capture body itself is unchanged.
+- **Screen again** appears once the screened fields, page text or CV change. **Screen for another role** opens the role picker.
+- **States**: a loading skeleton with "Screening…"; 429 shows the server's message and counts down `retryAfter` before the button comes back; 400 and 502 show the server's message with Try again; offline says so; 404 means the role is gone, so the role bar is cleared.
 
 ## Page reading (Naukri and Resdex)
 
