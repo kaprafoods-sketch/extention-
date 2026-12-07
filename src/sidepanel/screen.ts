@@ -101,6 +101,13 @@ export class ScreenView {
     return id ? this.verdicts[id] ?? null : null;
   }
 
+  /** The verdict on screen for this page and the chosen role, for Copilot's "This profile". */
+  shownScreening(): { screeningId: string; label: string } | null {
+    if (!this.host.pageKey() || this.state.kind === "loading") return null;
+    const s = this.current();
+    return s ? { screeningId: s.verdict.screeningId, label: `${s.role.jobCode || s.role.title}: ${s.verdict.tier}` } : null;
+  }
+
   // ---- screening --------------------------------------------------------------------------
 
   async screen(): Promise<void> {

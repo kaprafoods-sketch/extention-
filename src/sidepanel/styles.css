@@ -301,3 +301,29 @@ details.section:not([open]) { padding-bottom: 0; }
 .fixed-line { font-size: 12px; margin-top: 2px; font-style: italic; }
 .verdict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
 .countdown { font-weight: bold; white-space: nowrap; }
+
+/* Tabs (v2): Capture and Copilot */
+.tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--primary); background: #fff; }
+.tab { font: bold 13px Arial, Helvetica, sans-serif; color: var(--muted); background: #fff; border: 0; border-bottom: 3px solid transparent; padding: 8px 0; cursor: pointer; }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* Copilot (v2) */
+#copilot { padding: 8px 16px 16px; }
+.copilot { display: flex; flex-direction: column; gap: 8px; }
+.cp-head { display: flex; align-items: center; gap: 8px; }
+.cp-head .muted { flex: 1; }
+.cp-usage { font-size: 12px; background: var(--wash); border: 1px solid var(--primary); padding: 1px 6px; white-space: nowrap; }
+.cp-empty { padding: 16px 0; }
+.cp-log { display: flex; flex-direction: column; gap: 8px; min-height: 120px; max-height: 55vh; overflow: auto; }
+.cp-msg { max-width: 92%; padding: 6px 10px; border: 1px solid var(--primary); }
+.cp-msg.me { align-self: flex-end; background: var(--wash); }
+.cp-msg.copilot { align-self: flex-start; background: #fff; }
+.cp-msg.error { align-self: stretch; border-color: var(--bad); background: var(--bad-wash); color: var(--bad); }
+.cp-msg.waiting { color: var(--muted); font-style: italic; }
+.cp-text { white-space: pre-wrap; word-break: break-word; }
+.cp-note { font-size: 11px; margin-top: 2px; }
+.cp-foot { display: grid; gap: 6px; }
+.cp-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; background: var(--primary); padding: 2px 4px 2px 8px; }
+.cp-chip-x { border: 0; background: none; color: var(--accent); font-size: 14px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.cp-input { font: inherit; color: var(--accent); border: 1px solid var(--secondary); padding: 6px 8px; resize: vertical; width: 100%; }
+.cp-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

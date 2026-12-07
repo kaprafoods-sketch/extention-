@@ -52,7 +52,8 @@ const SCREEN_PROFILE_KEYS = ["currentCompany", "currentDesignation", "employment
   "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
   "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [], screens: [], screen429: false, screenDelay: 0 };
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [], screens: [], screen429: false, screenDelay: 0,
+  chats: [], chatClears: [], chatDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
@@ -89,6 +90,16 @@ const server = http.createServer((req, res) => {
       if (!role) return env(res, 404, { message: "Job role not found" });
       const { today, ...full } = role;
       return env(res, 200, { data: full });
+    }
+    if (url.pathname === "/api/v1/ext/copilot/chat" && req.method === "DELETE") {
+      state.chatClears.push(url.searchParams.get("jobRoleId"));
+      return env(res, 200, { message: "Conversation cleared", data: {} });
+    }
+    if (url.pathname === "/api/v1/ext/copilot/chat") {
+      state.chats.push(body);
+      const usage = { used: state.chats.length, limit: 40, resetsAt: new Date(Date.now() + 3600e3).toISOString() };
+      const reply = `About ${body.jobRoleId}${body.screeningId ? ` and screening ${body.screeningId}` : ""}:\nProbe SAS depth. <b>not html</b>`;
+      return setTimeout(() => env(res, 200, { data: { reply, usage } }), state.chatDelay);
     }
     if (url.pathname === "/api/v1/ext/screen") {
       state.screens.push(body);
@@ -493,6 +504,53 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.click(".add-verdict");
   check("the same verdict is not added twice", (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && /already in Remarks/.test(await page.textContent(".verdict")));
   await shot("08d-verdict");
+
+  // Copilot tab (v2)
+  const capturesBeforeCopilot = state.captures.length;
+  await page.click(".tab >> text=Copilot");
+  await page.waitForSelector("#copilot:not([hidden]) .cp-input");
+  check("Copilot tab shows the chat and hides the capture screen, with This profile attached", await page.locator("#main").isHidden()
+    && (await page.textContent(".cp-chip")).includes("This profile"));
+  state.chatDelay = 800;
+  await page.fill(".cp-input", "What should I probe on the call?");
+  await page.press(".cp-input", "Enter");
+  await page.waitForSelector(".cp-msg.waiting");
+  check("the input is disabled while waiting", await page.locator(".cp-input").isDisabled());
+  await page.waitForSelector(".cp-msg.copilot:not(.waiting)");
+  state.chatDelay = 0;
+  const chat1 = state.chats.at(-1);
+  const verdictId = state.screens.length ? `s${state.screens.findIndex((b) => b === screened) + 1}` : "";
+  check("Enter sends the role, the screening on screen and the message", chat1.jobRoleId === "r1" && chat1.screeningId === verdictId && chat1.message === "What should I probe on the call?", JSON.stringify(chat1));
+  const replyText = await page.locator(".cp-msg.copilot .cp-text").last().evaluate((e) => e.textContent);
+  check("the reply shows as plain text with its line breaks, no HTML", replyText.includes(":\nProbe SAS depth.") && replyText.includes("<b>not html</b>")
+    && (await page.locator(".cp-log b").count()) === 0, JSON.stringify(replyText));
+  check("usage meter: 1 of 40 this hour", (await page.textContent(".cp-usage")) === "1 of 40 this hour");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: path.join(SHOTS, "08e-copilot.png") });
+  await page.fill(".cp-input", "line one");
+  await page.press(".cp-input", "Shift+Enter");
+  await page.type(".cp-input", "line two");
+  check("Shift+Enter adds a line and sends nothing", (await page.inputValue(".cp-input")) === "line one\nline two" && state.chats.length === 1);
+  await page.press(".cp-input", "Control+Enter");
+  await page.waitForTimeout(300);
+  check("Ctrl+Enter on the Copilot tab does not save the candidate", state.captures.length === capturesBeforeCopilot);
+  await page.fill(".cp-input", "");
+  await page.click(".cp-chip-x");
+  await page.fill(".cp-input", "Is Meera Iyer a fit?");
+  await page.press(".cp-input", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".cp-msg.copilot:not(.waiting)").length === 2);
+  const chat2 = state.chats.at(-1);
+  check("detaching the profile sends no screening", !("screeningId" in chat2) && (await page.locator(".cp-chip").count()) === 0);
+  check("the candidate's name is left out of a message, and the recruiter is told", chat2.message === "Is [name] [name] a fit?"
+    && (await page.textContent(".cp-msg.me:last-of-type .cp-note, .cp-log")).includes("Personal details were left out"), chat2.message);
+  await page.click(".cp-clear");
+  await page.waitForFunction(() => document.querySelectorAll(".cp-msg").length === 0);
+  check("Clear chat clears the conversation for the role", state.chatClears.at(-1) === "r1");
+  const chatStore = JSON.stringify(await sw.evaluate(() => chrome.storage.local.get(null)));
+  check("nothing from the chat is written to storage", !chatStore.includes("Probe SAS depth") && !chatStore.includes("What should I probe"));
+  await page.click(".tab >> text=Capture");
+  check("back on Capture, the form is as it was", await page.locator("#copilot").isHidden() && (await val("expectedCTC")) === "9"
+    && (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && (await page.locator(".verdict").count()) === 1);
   // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
@@ -627,7 +685,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.reload();
   await page.waitForSelector(".form");
   await page.waitForFunction(() => document.querySelector(".rolebar")?.hidden === true, null, { timeout: 5000 }).catch(() => {});
-  check("older server: role bar and screening hidden, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true && document.querySelector(".screen")?.hidden === true) && (await save.count()) === 1);
+  check("older server: role bar, screening and Copilot tab hidden, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true && document.querySelector(".screen")?.hidden === true && document.querySelector("#tabs")?.hidden === true) && (await save.count()) === 1);
   state.noV2 = false;
 
   // 10. Revoked pairing

@@ -5,12 +5,46 @@ import { CaptureView } from "./capture";
 import { fill, h } from "./dom";
 import { renderPair } from "./pair";
 import { RoleBar } from "./roles";
+import { CopilotView } from "./copilot";
 
 const header = document.getElementById("who")!;
 const main = document.getElementById("main")!;
 const roleSlot = document.getElementById("rolebar")!;
+const tabs = document.getElementById("tabs")!;
+const copilotSlot = document.getElementById("copilot")!;
 let view: CaptureView | null = null;
 let roles: RoleBar | null = null;
+let copilot: CopilotView | null = null;
+let tab: "capture" | "copilot" = "capture";
+
+/**
+ * Capture and Copilot. Switching only hides one and shows the other, so the form, its draft and
+ * anything typed stay exactly as they were. On a server without v2 there is no Copilot tab.
+ */
+function showTab(next: "capture" | "copilot"): void {
+  tab = roles?.support === "yes" ? next : "capture";
+  main.hidden = tab !== "capture";
+  copilotSlot.hidden = tab !== "copilot";
+  renderTabs();
+  if (tab === "copilot") copilot?.shown();
+}
+
+function renderTabs(): void {
+  tabs.hidden = !roles || roles.support !== "yes";
+  if (tabs.hidden) {
+    if (tab !== "capture") showTab("capture");
+    return tabs.replaceChildren();
+  }
+  const button = (id: "capture" | "copilot", label: string) => h("button", {
+    type: "button", role: "tab", class: `tab${tab === id ? " active" : ""}`, "aria-selected": String(tab === id),
+    onclick: () => showTab(id),
+  }, label);
+  fill(tabs, button("capture", "Capture"), button("copilot", "Copilot"));
+}
+
+// Alt+Shift+C is about capturing: it brings the Capture tab back.
+chrome.runtime.onMessage.addListener((m: unknown) => { if ((m as { type?: string })?.type === "capture-shortcut") showTab("capture"); });
+document.addEventListener("keydown", (e) => { if (e.altKey && e.shiftKey && e.code === "KeyC" && tab !== "capture") showTab("capture"); });
 
 let shown: { user: PairedUser; offline: boolean } | null = null;
 
@@ -32,6 +66,10 @@ async function unpair(message?: string): Promise<void> {
   view = null;
   roles?.dispose();
   roles = null;
+  copilot?.dispose();
+  copilot = null;
+  copilotSlot.replaceChildren();
+  showTab("capture");
   await clearAuth();
   void showHeader(null);
   renderPair(main, (auth) => void showCapture(auth), message);
@@ -41,13 +79,23 @@ async function showCapture(auth: Auth, offline = false): Promise<void> {
   void showHeader(auth.user, offline);
   view?.dispose();
   roles?.dispose();
+  copilot?.dispose();
   // The role bar works on its own; capture never waits for it (an older server has no roles).
-  roles = new RoleBar(auth.token, (message) => void unpair(message));
-  roleSlot.replaceChildren(roles.el);
-  void roles.start();
-  view = new CaptureView(main, auth.token, (message) => void unpair(message),
-    () => { if (shown) void showHeader(shown.user, shown.offline); }, roles);
-  await view.start();
+  const bar = (roles = new RoleBar(auth.token, (message) => void unpair(message)));
+  roleSlot.replaceChildren(bar.el);
+  bar.subscribe(renderTabs);
+  void bar.start();
+  const capture = (view = new CaptureView(main, auth.token, (message) => void unpair(message),
+    () => { if (shown) void showHeader(shown.user, shown.offline); }, bar));
+  copilot = new CopilotView({
+    token: auth.token,
+    onUnpaired: (message) => void unpair(message),
+    screening: () => capture.shownScreening(),
+    values: () => capture.formValues(),
+  }, bar);
+  copilotSlot.replaceChildren(copilot.el);
+  showTab("capture");
+  await capture.start();
 }
 
 async function boot(): Promise<void> {
