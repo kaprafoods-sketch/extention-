@@ -46,7 +46,7 @@ async function showCapture(auth: Auth, offline = false): Promise<void> {
   roleSlot.replaceChildren(roles.el);
   void roles.start();
   view = new CaptureView(main, auth.token, (message) => void unpair(message),
-    () => { if (shown) void showHeader(shown.user, shown.offline); });
+    () => { if (shown) void showHeader(shown.user, shown.offline); }, roles);
   await view.start();
 }
 

@@ -2,6 +2,7 @@
 import { API_BASE } from "./config";
 import { ROLE_LIST_LIMIT, ROLE_LIST_LIMIT_MAX, type Platform } from "./fields";
 import type { ParsedCv } from "./normalize";
+import type { ScreenBody } from "./screening";
 import type { Captured } from "./validate";
 
 export interface PairedUser { fullName: string; email: string }
@@ -37,6 +38,7 @@ export interface ParseResult { parsedTextChars?: number; parsed: ParsedCv }
 const GENERIC = "Something went wrong, try again";
 const SHORT_TIMEOUT = 30_000;
 const LONG_TIMEOUT = 150_000;   // AI parsing and PDF uploads
+const SCREEN_TIMEOUT = 150_000;
 
 interface CallOpts { method?: "GET" | "POST" | "DELETE"; token?: string | null; body?: unknown; timeoutMs?: number; signal?: AbortSignal }
 
@@ -117,4 +119,11 @@ export const api = {
   /** One role in full. 404 "Job role not found" when it is gone or no longer assigned. Read with parseRole. */
   getJobRole: (token: string, id: string, signal?: AbortSignal) =>
     call<unknown>(`/api/v1/ext/job-roles/${encodeURIComponent(id)}`, { token, signal }),
+
+  /**
+   * Screens the profile against a role. The body comes from buildScreenBody, which keeps personal
+   * details out. Read the answer with parseVerdict. 400 and 502 messages are for the recruiter.
+   */
+  screen: (token: string, body: ScreenBody, signal?: AbortSignal) =>
+    call<unknown>("/api/v1/ext/screen", { method: "POST", token, timeoutMs: SCREEN_TIMEOUT, body, signal }),
 };

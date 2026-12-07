@@ -271,3 +271,33 @@ details.section:not([open]) { padding-bottom: 0; }
 .role-search-string { margin: 8px 0 4px; }
 .rs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
 .rs-box { margin: 0; padding: 8px; background: #fff; border: 1px solid var(--secondary); white-space: pre-wrap; word-break: break-word; font: 12px/1.4 Consolas, Menlo, monospace; max-height: 140px; overflow: auto; }
+
+/* Screening (v2) */
+.screen { border: 1px solid var(--primary); padding: 8px 12px; margin: 8px 0; background: #fff; }
+.screen-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.screen-head h2 { margin: 0 0 6px; }
+.screen-hint { margin-top: 6px; font-size: 12px; }
+.screen-loading { display: grid; gap: 6px; padding: 4px 0; }
+.skel { height: 10px; background: linear-gradient(90deg, var(--wash), var(--primary), var(--wash)); background-size: 200% 100%; animation: skel 1.2s linear infinite; }
+.skel.w60 { width: 60%; } .skel.w75 { width: 75%; } .skel.w90 { width: 90%; }
+@keyframes skel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
+.verdict-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.tier { font-size: 11px; font-weight: bold; padding: 2px 8px; letter-spacing: 0.04em; }
+.tier-1 { background: var(--accent-dark); color: #fff; }
+.tier-2 { background: var(--accent); color: #fff; }
+.tier-3 { background: var(--secondary); color: var(--accent-dark); }
+.tier-4 { background: var(--primary); color: var(--accent-dark); }
+/* REJECT is styled as neutral on purpose: a verdict never rejects anyone. */
+.tier-5 { background: #fff; color: var(--muted); border: 1px solid var(--muted); }
+.score { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; }
+.score-label { white-space: nowrap; }
+.score-bar { flex: 1; height: 6px; background: var(--wash); border: 1px solid var(--primary); }
+.score-fill { display: block; height: 100%; background: var(--secondary); }
+.v-list { margin: 4px 0; }
+.v-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.v-list ul { margin: 2px 0 0; padding-left: 18px; }
+.basis { font-size: 12px; margin-top: 6px; }
+.fixed-line { font-size: 12px; margin-top: 2px; font-style: italic; }
+.verdict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
+.countdown { font-weight: bold; white-space: nowrap; }

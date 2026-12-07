@@ -2,6 +2,7 @@
 import type { PairedUser } from "./api";
 import type { FormValues, Platform } from "./fields";
 import { parseChosen, type ChosenRole } from "./roles";
+import type { StoredVerdict } from "./screening";
 
 export interface Auth { token: string; user: PairedUser }
 export type FieldSource = "page" | "cv" | "typed";
@@ -14,6 +15,8 @@ export interface Draft {
   /** The PDF itself is not stored; this tells the recruiter to attach it again. */
   hadCv: boolean;
   updatedAt: number;
+  /** Screening verdicts for this page, by job role id. A verdict is never shown on another page or role. */
+  verdicts?: Record<string, StoredVerdict>;
 }
 
 const AUTH_KEY = "auth";

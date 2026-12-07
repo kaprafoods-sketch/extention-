@@ -25,6 +25,8 @@ import { formatBytes, isValidEmail } from "../shared/util";
 import { validateForm, type FieldErrors } from "../shared/validate";
 import { clear, fill, h } from "./dom";
 import { FormView } from "./form";
+import type { RoleBar } from "./roles";
+import { ScreenView } from "./screen";
 
 const PLATFORM_LABEL: Record<Platform, string> = {
   naukri: "Naukri", "naukri-public": "Naukri (public profile)", resdex: "Resdex",
@@ -104,8 +106,24 @@ export class CaptureView {
 
   private tabListeners: (() => void)[] = [];
 
+  /** Screening against the chosen job role (v2). Hidden on a server without v2. */
+  private screen: ScreenView;
+
   constructor(private root: HTMLElement, private token: string, private onUnpaired: (message: string) => void,
-    private onSaved: () => void = () => {}) {}
+    private onSaved: () => void = () => {}, roles: RoleBar | null = null) {
+    this.screen = new ScreenView({
+      token,
+      onUnpaired: (m) => this.onUnpaired(m),
+      pageKey: () => urlKey(this.profileUrl),
+      profileUrl: () => stableProfileUrl(this.profileUrl),
+      platform: () => this.platform,
+      values: () => this.form.getValues(),
+      pageText: () => this.pageText,
+      pdf: () => this.pdf,
+      setRemarks: (text) => { this.form.setValue("remarks", text); this.onFieldInput("remarks"); },
+      saveDraft: () => this.flushDraft(),
+    }, roles);
+  }
 
   async start(): Promise<void> {
     this.root.replaceChildren(this.body);
@@ -140,6 +158,7 @@ export class CaptureView {
   dispose(): void {
     this.disposed = true;
     this.flushDraft();
+    this.screen.dispose();
     this.tabListeners.forEach((off) => off());
     this.emailCheck?.abort();
     clearTimeout(this.emailTimer);
@@ -153,7 +172,7 @@ export class CaptureView {
       h("div", { class: "source-row" }, h("label", { class: "sr" }, "Source"), this.platformSelect, this.pageLabel),
       this.movedBar,
       // Who this is and whether Uhire has them, then the CV, then only what needs a decision.
-      this.readyBox, this.pageBox, this.cvBox, this.pageNotes, this.cvNotes, this.reviewBox, this.fileInput,
+      this.readyBox, this.pageBox, this.cvBox, this.pageNotes, this.cvNotes, this.screen.el, this.reviewBox, this.fileInput,
       this.form.el,
       h("div", { class: "footer" }, this.topError, this.saveBtn,
         h("div", { class: "save-hint" }, "Ctrl+Enter saves. Only real blockers stop a save; flags go with the candidate."),
@@ -316,6 +335,7 @@ export class CaptureView {
     this.pageNotesList = [];
     this.pageDropped = [];
     this.pageText = "";
+    this.screen.pageChanged(draft?.verdicts);
     this.formIdentity = null;
     this.readGen++;
     this.renderPageBox();
@@ -372,6 +392,7 @@ export class CaptureView {
     this.renderReady();
     this.renderReview();
     this.draftNote.textContent = this.profileUrl && this.isDirty() ? "Draft kept for this profile" : "";
+    this.screen.render();
   }
 
   /** Page read, CV, Review, Save: where this capture is. Each step scrolls to its part. */
@@ -495,10 +516,11 @@ export class CaptureView {
     clearTimeout(this.draftTimer);
     const key = urlKey(this.profileUrl);
     if (!key) return;
-    if (!this.isDirty()) { void deleteDraft(key); return; }
+    const verdicts = Object.keys(this.screen.verdicts).length ? { verdicts: this.screen.verdicts } : {};
+    if (!this.isDirty() && !verdicts.verdicts) { void deleteDraft(key); return; }
     void saveDraft(key, {
       profileUrl: this.profileUrl, platform: this.platform, values: this.form.getValues(),
-      sources: this.sources, hadCv: !!this.pdf, updatedAt: Date.now(),
+      sources: this.sources, hadCv: !!this.pdf, updatedAt: Date.now(), ...verdicts,
     });
   }
 
