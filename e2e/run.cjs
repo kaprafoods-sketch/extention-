@@ -34,7 +34,20 @@ const PARSED_ANANYA = {
   currentLocation: "Noida", resumeText: "ANANYA KULKARNI ananya.k@example.com",
 };
 
-const state = { tokenValid: true, captures: [], calls: [] };
+// v2 job roles. "gone" answers 404 once picked, as a role closed or unassigned in the meantime.
+const ROLES = [
+  { id: "r1", jobCode: "PO-7F3K2M", title: "Credit Risk Analyst", clientName: "EXL", bandLevel: "B2, C1 · 4-9 yrs", locations: ["Gurgaon"], today: false,
+    mustHaveSkills: ["SAS", "SQL", "Credit risk scorecards"], greenSignals: ["Basel", "Big 4"], naukriSearchString: '("credit risk" OR "risk analytics") AND (SAS OR Python)',
+    description: "Builds and monitors retail credit scorecards.", benchmark: { available: true, count: 5 } },
+  { id: "r2", jobCode: "PO-2A9QX1", title: "Data Engineer", clientName: "Acme Bank", bandLevel: "C1 · 5-8 yrs", locations: ["Pune", "Bengaluru"], today: true,
+    mustHaveSkills: ["Spark", "Airflow"], greenSignals: [], naukriSearchString: null, description: "", benchmark: { available: false, count: 0 } },
+  { id: "gone", jobCode: "PO-GONE01", title: "Closed Role", clientName: "Old Client", bandLevel: "", locations: [], today: false,
+    mustHaveSkills: [], greenSignals: [], naukriSearchString: null, description: "", benchmark: { available: false, count: 0 } },
+];
+const ROLES_SEARCH = ROLES[0].naukriSearchString;
+const summaryOf = ({ id, jobCode, title, clientName, bandLevel, locations, today }) => ({ id, jobCode, title, clientName, bandLevel, locations, today });
+
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [] };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
@@ -54,6 +67,24 @@ const server = http.createServer((req, res) => {
     }
     if (req.headers.authorization !== `Bearer ${"a".repeat(64)}` || !state.tokenValid)
       return env(res, 401, { message: "Pairing revoked or invalid. Pair the extension again from the portal.", data: { unpaired: true } });
+    // An older server has no v2 routes: its 404 is a plain page, not the JSON envelope.
+    if (state.noV2 && /^\/api\/v1\/ext\/(job-roles|screen|copilot)/.test(url.pathname)) {
+      res.writeHead(404, { "Content-Type": "text/html" });
+      return res.end(`<!DOCTYPE html><pre>Cannot ${req.method} ${url.pathname}</pre>`);
+    }
+    if (url.pathname === "/api/v1/ext/job-roles") {
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      state.roleQueries.push(q);
+      const hits = ROLES.filter((r) => !q || [r.title, r.jobCode, r.clientName].some((x) => x.toLowerCase().includes(q)));
+      return env(res, 200, { data: { jobRoles: hits.slice(0, Number(url.searchParams.get("limit") || 30)).map(summaryOf) } });
+    }
+    if (url.pathname.startsWith("/api/v1/ext/job-roles/")) {
+      const id = decodeURIComponent(url.pathname.split("/").pop());
+      const role = ROLES.find((r) => r.id === id && id !== "gone");
+      if (!role) return env(res, 404, { message: "Job role not found" });
+      const { today, ...full } = role;
+      return env(res, 200, { data: full });
+    }
     if (url.pathname === "/api/v1/ext/me") return env(res, 200, { data: { fullName: "Priya Verma", email: "priya@uhire.in" } });
     if (url.pathname === "/api/v1/ext/candidate-exists") {
       const exists = url.searchParams.get("email") === "exists@uhire.in";
@@ -123,6 +154,61 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".form");
   check("pairing sends cleaned code + deviceInfo", state.pairBody.code === "AB12CD" && !!state.pairBody.deviceInfo, JSON.stringify(state.pairBody));
   check("header shows paired recruiter", (await page.textContent("#who")).includes("Paired as Priya Verma"));
+
+  // 1b. Job role picker (v2)
+  await page.waitForSelector(".rolebar:not([hidden]) .role-none");
+  check("role bar asks for a role", (await page.textContent(".role-head")).includes("Pick a role"));
+  await page.click(".role-head .btn");
+  await page.waitForSelector(".role-row");
+  const rowTitles = await page.locator(".role-row .rr-title").allTextContents();
+  check("roles listed with today's first and a Today tag", rowTitles[0] === "Data EngineerToday" && rowTitles.length === 3, rowTitles.join(" | "));
+  await page.type(".role-search", "exl", { delay: 30 });
+  await page.waitForFunction(() => document.querySelectorAll(".role-row").length === 1);
+  check("search filters through the server after the pause", state.roleQueries.at(-1) === "exl" && !state.roleQueries.includes("e") && !state.roleQueries.includes("ex"), state.roleQueries.join(","));
+  await page.type(".role-search", "zzz", { delay: 30 });
+  await page.waitForFunction(() => /No roles match/.test(document.querySelector(".role-results")?.textContent || ""));
+  check("no match says so", true);
+  await page.fill(".role-search", "");
+  await page.type(".role-search", "credit", { delay: 30 });
+  await page.waitForFunction(() => document.querySelectorAll(".role-row").length === 1);
+  await page.click(".role-row");
+  await page.waitForSelector(".role-card .rs-box");
+  check("chosen role shown with its job code", (await page.textContent(".role-title")).includes("Credit Risk Analyst") && (await page.textContent(".role-code")) === "PO-7F3K2M");
+  check("role card shows must-haves and green signals as chips",
+    (await page.locator(".role-card .chip.must").allTextContents()).join("|") === "SAS|SQL|Credit risk scorecards" && (await page.locator(".role-card .chip.green").count()) === 2);
+  // Chrome cannot grant clipboard access to an extension origin in a test, so record what is written.
+  const recordClipboard = () => page.evaluate(() => { window.__clip = null; navigator.clipboard.writeText = async (t) => { window.__clip = t; }; });
+  await recordClipboard();
+  await page.click(".copy-search");
+  await page.waitForFunction(() => document.querySelector(".copy-search")?.textContent === "Copied");
+  const clip = await page.evaluate(() => window.__clip);
+  check("Copy puts the search string on the clipboard and says Copied", clip === ROLES_SEARCH, clip);
+  await page.waitForFunction(() => document.querySelector(".copy-search")?.textContent === "Copy", null, { timeout: 4000 });
+  check("Copied goes back to Copy after 2 seconds", true);
+  const storedRole = (await sw.evaluate(() => chrome.storage.local.get("jobRole"))).jobRole;
+  check("chosen role stored as id, title and job code", storedRole && Object.keys(storedRole).sort().join() === "id,jobCode,title" && storedRole.id === "r1" && storedRole.title === "Credit Risk Analyst" && storedRole.jobCode === "PO-7F3K2M", JSON.stringify(storedRole));
+  await shot("01b-role");
+  // A role without a search string.
+  await page.click(".role-head .btn.link");
+  await page.waitForSelector(".role-row");
+  await page.click(".role-row >> text=Data Engineer");
+  await page.waitForFunction(() => /No search string on this role yet/.test(document.querySelector(".role-card")?.textContent || ""));
+  check("a role without a search string says so", true);
+  // A role that is gone is cleared without fuss.
+  await page.click(".role-head .btn.link");
+  await page.waitForSelector(".role-row");
+  await page.click(".role-row >> text=Closed Role");
+  await page.waitForFunction(() => /Pick a role/.test(document.querySelector(".role-head")?.textContent || ""));
+  check("a role that returns 404 is cleared and the bar asks for a role", !(await sw.evaluate(() => chrome.storage.local.get("jobRole"))).jobRole);
+  await page.click(".role-head .btn");
+  await page.waitForSelector(".role-row");
+  await page.click(".role-row >> text=Credit Risk Analyst");
+  await page.waitForSelector(".role-card .rs-box");
+  await page.reload();
+  // After a restart the card starts folded.
+  await page.waitForSelector(".role-card .rs-box", { state: "attached" });
+  check("the chosen role survives a restart", (await page.textContent(".role-title")).includes("Credit Risk Analyst"));
+  await page.waitForSelector(".form");
 
   // 2. Empty save
   await save.click();
@@ -477,6 +563,14 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length === parses + 1);
   await rdx.close();
   await page.bringToFront();
+
+  // 9b. An older server without v2: no role bar, capture as before.
+  state.noV2 = true;
+  await page.reload();
+  await page.waitForSelector(".form");
+  await page.waitForFunction(() => document.querySelector(".rolebar")?.hidden === true, null, { timeout: 5000 }).catch(() => {});
+  check("older server: role bar hidden, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true) && (await save.count()) === 1);
+  state.noV2 = false;
 
   // 10. Revoked pairing
   state.tokenValid = false;

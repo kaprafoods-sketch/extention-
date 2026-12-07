@@ -1,6 +1,7 @@
 /** Everything the extension keeps in chrome.storage.local. */
 import type { PairedUser } from "./api";
 import type { FormValues, Platform } from "./fields";
+import { parseChosen, type ChosenRole } from "./roles";
 
 export interface Auth { token: string; user: PairedUser }
 export type FieldSource = "page" | "cv" | "typed";
@@ -81,3 +82,15 @@ export async function addTodayEntry(e: import("./review").TodayEntry): Promise<v
   const all = [e, ...(await getTodayLog())].slice(0, 200);
   await chrome.storage.local.set({ [TODAY_KEY]: all });
 }
+
+// ---- the job role the recruiter is working on (v2) ---------------------------------------
+
+const ROLE_KEY = "jobRole";
+
+/** The chosen role: id, title and job code only. It survives page changes and restarts. */
+export async function getChosenRole(): Promise<ChosenRole | null> {
+  const r = await chrome.storage.local.get(ROLE_KEY);
+  return parseChosen(r[ROLE_KEY]);
+}
+export const setChosenRole = (role: ChosenRole) => chrome.storage.local.set({ [ROLE_KEY]: role });
+export const clearChosenRole = () => chrome.storage.local.remove(ROLE_KEY);

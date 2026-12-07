@@ -149,6 +149,12 @@ export const RESUME_TEXT_MAX = 5000;
  */
 export const SCREEN_TEXT_MAX = 30000;
 
+// ---- v2: job roles, screening, Copilot (API contract, section 2) ----------------------------
+
+/** GET /ext/job-roles: rows asked for (the server's default) and the most it gives. */
+export const ROLE_LIST_LIMIT = 30;
+export const ROLE_LIST_LIMIT_MAX = 50;
+
 export const FIELD_BY_KEY: ReadonlyMap<string, FieldDef> = new Map(FIELDS.map((f) => [f.key, f]));
 
 export const UG_ROW = ["ugSpecialization", "ugInstitute", "ugYearOfPassing", "ugMode"] as const;

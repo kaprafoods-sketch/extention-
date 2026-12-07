@@ -236,3 +236,38 @@ details.section:not([open]) { padding-bottom: 0; }
 .today ul { list-style: none; margin: 0; padding: 0; }
 .today li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--primary); font-size: 12px; }
 .t-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Role bar (v2): which job role the recruiter works on, under the header */
+.rolebar { background: var(--wash); border-bottom: 1px solid var(--primary); padding: 6px 16px; }
+.role-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.role-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.role-title { flex: 1; min-width: 0; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-code { font-weight: normal; color: var(--muted); margin-left: 6px; font-size: 12px; }
+.role-none { flex: 1; font-weight: bold; }
+.role-picker { margin-top: 6px; }
+.role-search-row { display: flex; gap: 8px; align-items: center; }
+.role-search { flex: 1; font: inherit; padding: 6px 8px; border: 1px solid var(--secondary); color: var(--accent); }
+.role-results { margin-top: 6px; max-height: 260px; overflow: auto; }
+.role-list { list-style: none; margin: 0; padding: 0; }
+.role-row {
+  display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; gap: 2px;
+  font: inherit; color: var(--accent); background: #fff; border: 1px solid var(--primary); border-top: 0;
+  padding: 6px 8px; cursor: pointer;
+}
+.role-list li:first-child .role-row { border-top: 1px solid var(--primary); }
+.role-row:hover, .role-row.current { background: var(--primary); }
+.rr-title { font-weight: bold; }
+.rr-meta { font-size: 12px; }
+.tag-today { margin-left: 6px; background: var(--accent); color: #fff; font-size: 10px; font-weight: bold; padding: 1px 6px; text-transform: uppercase; }
+.role-card { margin-top: 4px; }
+.role-card summary { cursor: pointer; font-size: 12px; }
+.role-facts { margin: 6px 0; font-size: 12px; }
+.role-chips { margin: 6px 0; }
+.rc-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { font-size: 12px; padding: 2px 8px; border: 1px solid var(--secondary); background: #fff; }
+.chip.must { border-color: var(--accent); }
+.chip.green { background: var(--primary); border-color: var(--primary); }
+.role-search-string { margin: 8px 0 4px; }
+.rs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.rs-box { margin: 0; padding: 8px; background: #fff; border: 1px solid var(--secondary); white-space: pre-wrap; word-break: break-word; font: 12px/1.4 Consolas, Menlo, monospace; max-height: 140px; overflow: auto; }

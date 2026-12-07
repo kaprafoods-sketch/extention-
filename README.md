@@ -82,7 +82,9 @@ replace the personal data the same way, and never commit a real candidate's page
 | `src/shared/validate.ts` | Client copy of the capture rules. Builds the `captured` object. |
 | `src/shared/normalize.ts` | Turns the AI's CV reading into form values. Drops and reports anything the capture API would reject. |
 | `src/shared/pageread/` | Reads a Resdex profile: copies strings out of the page, then turns them into form values through the same checks as a CV. |
-| `src/shared/api.ts` | The five API calls and the response envelope. |
+| `src/shared/api.ts` | The API calls and the response envelope (with `retryAfter` on 429 and `noEnvelope` for an older server). |
+| `src/shared/roles.ts` | Reads job roles from the server's answers, today's first. |
+| `src/sidepanel/roles.ts` | The role bar: picker, stored role, role card and search string. |
 | `src/shared/errors.ts` | Maps 400 responses onto fields. |
 | `src/shared/storage.ts` | Token and drafts in `chrome.storage.local`. |
 | `src/sidepanel/` | The panel: pairing, capture screen, form renderer, styles. |
@@ -118,6 +120,14 @@ replace the personal data the same way, and never commit a real candidate's page
   also checks by Naukri ID and phone, shows who added the candidate and their stage, and offers to
   send page changes to the existing record. Those need new API endpoints, so the panel does not
   claim them.
+
+## Job role (v2)
+
+- **Role bar.** Under the header: the role the recruiter is working on. **Choose role** or **Change** opens a search over the roles assigned to them (title, job code or client; 300 ms after typing stops, older searches cancelled). Today's roles come first with a Today tag. No roles: "No roles assigned to you yet."
+- **Stored.** The chosen role (id, title, job code only) is kept in `chrome.storage.local`, so it stays through page changes and restarts. If Uhire answers 404 for it (closed or no longer assigned), it is cleared without a message and the bar says "Pick a role".
+- **Role card.** Folds open under the bar: client, band, locations, must-have skills and green signals as chips, and the Naukri search string with **Copy** ("Copied" for 2 seconds). The panel never pastes it or runs a search on Naukri. A role without one says "No search string on this role yet."
+- **Older server.** If `GET /ext/job-roles` answers 404 without the JSON envelope, the server has no v2 yet: the role bar stays hidden and capture works as before.
+- **Limits** (list size 30, at most 50) are in `fields.ts`; timings (300 ms, 2 s) in `config.ts`.
 
 ## Page reading (Naukri and Resdex)
 
