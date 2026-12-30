@@ -28,15 +28,14 @@ What works today:
   (kept on this computer only), and the next Naukri profile opened starts its own capture.
 - Pairing goes through on the sixth character, and the pairing screen shows the one-time setup
   (Naukri pages, downloads, file URL access) with where each one stands.
-- Job role bar (v2): pick one of your assigned roles, see its details, and copy its Naukri search
-  string to paste into Naukri yourself. The extension never runs a search or clicks anything there.
-- Screening (v2): screen the profile on screen against the chosen role and get a tier, a JD match
-  score and the reasons. A verdict belongs to one page and one role, never changes the form, never
-  blocks Save, and can be added to Remarks by hand.
-- Copilot (v2): a chat about the chosen role, with the screened profile attached as context when
-  there is one. Transcripts stay in the panel's memory only.
-- On a server without the v2 endpoints, the role bar, screening and Copilot stay hidden and v1
+- Job role: choose one of your assigned roles from a dropdown and see its must-have skills, green
+  signals, job description and Naukri search string, with Copy. The extension never runs a search
+  or clicks anything on Naukri.
+- Quick screen: a button that scores the attached CV against the chosen role, with the same AI
+  screening as the portal. It never runs by itself, never changes the form and never blocks Save.
+- On a server without the job role endpoints, the role bar and Quick screen stay hidden and capture
   works as before.
+- Copilot is built but switched off (`COPILOT_ENABLED` in `config.ts`): the backend has no endpoints for it.
 
 Not built yet: reading Naukri public profiles, LinkedIn and GitHub pages. There the recruiter fills
 the form from the CV and by hand.
@@ -69,8 +68,7 @@ npm test
 ```
 
 Unit tests for validation, the CV normaliser, the Resdex reading rules, error mapping, the API
-client, and the v2 rules: role parsing, the screening body whitelist and redaction, verdict parsing,
-and Copilot messages.
+client, role parsing, the Quick screen request and result, and Copilot messages.
 
 ```bash
 npm run e2e
@@ -78,10 +76,9 @@ npm run e2e
 
 Loads the built extension in Chromium and walks the whole flow against a local stand-in for the
 API (`e2e/run.cjs`). It also serves the two pages in `tests/fixtures/resdex` at the real Resdex
-address and reads them through the panel. The stand-in also serves the v2 endpoints (job roles,
-screen, Copilot chat and clear), so the run covers picking a role, copying its search string,
-screening, a verdict clearing on a page or role change, adding a verdict to Remarks, a Copilot reply,
-429 and 502 on screen, and an older server where the v2 features stay hidden. Needs Playwright and
+address and reads them through the panel. The run also covers choosing a role, copying its search
+string, Quick screen, a result clearing on a page or role change, adding a result to Remarks, 429 and
+502, and a server without these endpoints. Needs Playwright and
 its Chromium available to Node.
 
 `tests/fixtures/resdex` holds copies of real Resdex profile pages with Resdex's markup kept and every
@@ -97,12 +94,12 @@ replace the personal data the same way, and never commit a real candidate's page
 | `src/shared/normalize.ts` | Turns the AI's CV reading into form values. Drops and reports anything the capture API would reject. |
 | `src/shared/pageread/` | Reads a Resdex profile: copies strings out of the page, then turns them into form values through the same checks as a CV. |
 | `src/shared/api.ts` | The API calls and the response envelope (with `retryAfter` on 429 and `noEnvelope` for an older server). |
-| `src/shared/roles.ts` | Reads job roles from the server's answers, today's first. |
-| `src/shared/screening.ts` | Builds the screening request (whitelist, redaction, PDF or text) and reads the verdict. |
-| `src/sidepanel/screen.ts` | The screening box and verdict card on the capture screen. |
+| `src/shared/roles.ts` | Reads job roles from the server's answers, today's first, and tells a missing endpoint from a missing role. |
+| `src/shared/screening.ts` | Builds the Quick screen request and reads the result. |
+| `src/sidepanel/screen.ts` | The Quick screen box and result card on the capture screen. |
 | `src/shared/copilot.ts` | Copilot reply and usage, and the message with personal details left out. |
-| `src/sidepanel/copilot.ts` | The Copilot tab. |
-| `src/sidepanel/roles.ts` | The role bar: picker, stored role, role card and search string. |
+| `src/sidepanel/copilot.ts` | The Copilot tab (switched off). |
+| `src/sidepanel/roles.ts` | The role bar: dropdown, stored role and role card. |
 | `src/shared/errors.ts` | Maps 400 responses onto fields. |
 | `src/shared/storage.ts` | Token and drafts in `chrome.storage.local`. |
 | `src/sidepanel/` | The panel: pairing, capture screen, form renderer, styles. |
@@ -139,33 +136,22 @@ replace the personal data the same way, and never commit a real candidate's page
   send page changes to the existing record. Those need new API endpoints, so the panel does not
   claim them.
 
-## Job role (v2)
+## Job role
 
-- **Role bar.** Under the header: the role the recruiter is working on. **Choose role** or **Change** opens a search over the roles assigned to them (title, job code or client; 300 ms after typing stops, older searches cancelled). Today's roles come first with a Today tag. No roles: "No roles assigned to you yet."
-- **Stored.** The chosen role (id, title, job code only) is kept in `chrome.storage.local`, so it stays through page changes and restarts. If Uhire answers 404 for it (closed or no longer assigned), it is cleared without a message and the bar says "Pick a role".
-- **Role card.** Folds open under the bar: client, band, locations, must-have skills and green signals as chips, and the Naukri search string with **Copy** ("Copied" for 2 seconds). The panel never pastes it or runs a search on Naukri. A role without one says "No search string on this role yet."
-- **Older server.** If `GET /ext/job-roles` answers 404 without the JSON envelope, the server has no v2 yet: the role bar stays hidden and capture works as before.
-- **Limits** (list size 30, at most 50) are in `fields.ts`; timings (300 ms, 2 s) in `config.ts`.
+- **Dropdown.** Under the header: the active roles assigned to the recruiter (`GET /ext/job-roles`), today's first. **Refresh** loads them again. No roles: "No roles assigned to you yet."
+- **Stored.** The chosen role (id, title, job code only) is kept in `chrome.storage.local`, so it stays through page changes and restarts. If Uhire answers 404 for it (closed or no longer assigned), it is cleared and the bar says so.
+- **Role card.** Folds open under the dropdown: must-have skills and green signals as chips, the Naukri search string with **Copy**, and the job description as plain text. Anything a role does not have says so.
+- **Server without these endpoints.** Uhire answers an unknown address with a 404 inside its usual envelope (`Endpoint 'GET …' not found`). `endpointMissing` tells that from "Job role not found"; the role bar and Quick screen then stay hidden.
 
-## Screening (v2)
+## Quick screen
 
-- **Screen for this role.** In the capture screen, under the CV. Enabled once a role is chosen and there is something to screen: skills in the form, page text, or an attached CV. Otherwise a short hint says what is missing. Screening only reads the form: it never changes a field and never blocks Save.
-- **What is sent** (`POST /ext/screen`, `shared/screening.ts`): the role id, platform, the short profile link, and `profile` built from `SCREEN_PROFILE_KEYS` in `fields.ts` (the contract's list exactly) through the same per field check as a save. A value that would fail that check is left out. The attached PDF goes when the body stays under 9.8 MB; otherwise the page text goes as `resumeText` (up to 30000 characters).
-- **Personal details never go.** Name, email, mobile, date of birth, gender and PAN are not in the whitelist. The page text has them blanked out before it is sent: the candidate's name parts as whole words, every email, every phone-like number, their date of birth however it is written, any PAN, and lines labelled Date of Birth, Gender, PAN, Marital status, Mobile or Email. A unit test fills every field and checks none of it reaches the body. **The attached PDF goes as it is**: it cannot be redacted reliably in the browser, so Uhire's backend has to keep personal details out of what it sends to the AI.
-- **The verdict** shows the tier, "JD match 82 / 100" as a small bar (never a headline number), the summary, strengths, gaps, missing must-haves, and "Based on 5 interviewed profiles" or "Based on the job description only", with the fixed line "A verdict means open and read. It never rejects anyone." REJECT is styled neutral.
-- **One page, one role.** A verdict is kept in that page's draft under the role id. It shows only while the form is on that page and that role is chosen. A screening still running when the page or role changes is cancelled, and a late answer is dropped.
-- **Add verdict to remarks** adds one line ("Screened for PO-7F3K2M: STRONG SHORTLIST, 82") when Remarks has room, marked typed. It is not added twice. This is the only way a verdict reaches a save; the capture body itself is unchanged.
-- **Screen again** appears once the screened fields, page text or CV change. **Screen for another role** opens the role picker.
-- **States**: a loading skeleton with "Screening…"; 429 shows the server's message and counts down `retryAfter` before the button comes back; 400 and 502 show the server's message with Try again; offline says so; 404 means the role is gone, so the role bar is cleared.
-
-## Copilot (v2)
-
-- **Two tabs, Capture and Copilot.** Switching only hides one and shows the other, so the form, its draft and anything typed stay as they were. Ctrl+Enter does not save while Copilot is open; Alt+Shift+C brings the Capture tab back. On a server without v2 there are no tabs.
-- **About the chosen role.** Without a role, Copilot asks for one. Each message sends the role id, the message, and the screening on the capture screen when one is showing for this page and role. A "This profile" chip shows when it is attached; × detaches it, "Attach this profile" brings it back.
-- **No personal details.** The candidate's name, email, phone numbers, date of birth and PAN (from the form) are blanked out of the recruiter's message before it is sent, and the message says so underneath.
-- **Plain text.** Messages and replies are shown as text with their line breaks. Nothing from the server is ever inserted as HTML.
-- **Usage** ("4 of 40 this hour") from the last reply, **Clear chat** (clears the role's conversation on the server), Enter sends, Shift+Enter adds a line, the box is disabled while waiting. 429 counts down before Send comes back; 400 and 502 show the server's message and put the unanswered message back in the box; 404 clears the role.
-- **Memory only.** The transcript is kept per role for this panel session. Nothing from the chat is written to storage.
+- **Only on a click.** It needs a chosen role and an attached CV, and waits while the CV is being read. Each run is a paid AI call, so nothing screens by itself.
+- **What is sent** (`POST /ext/screen`): the role id, the CV as PDF, and `profile`, built from `SCREEN_PROFILE_KEYS` through the same per field check as a save. The form's name, email, mobile, date of birth, gender and PAN are not in `profile`; **the CV goes as it is**, as in the portal.
+- **What comes back.** The portal's own evaluator (`generateApplicationEvaluation`) gives a score out of 100, a summary, strengths, gaps and call questions with ideal answers. The score's name follows its bands (`SCORE_BANDS`). It reads the title, description, must-have skills and locations; green signals are not scored, and the card says so.
+- **Not the portal's stored score.** The server saves nothing. A later run in the portal can differ a little.
+- **One page, one role.** A result is kept in that page's draft under the role id and shows only while both match. A run still going when either changes is cancelled.
+- **Add to remarks** adds one line ("Quick screen for PO-7F3K2M: 82/100, Strong match"), marked typed. **Screen again** appears only once the screened fields or the CV change.
+- **States**: loading; 429 counts down `retryAfter`; 400, 409 and 502 show the server's message with Try again; offline says so; 404 means the role is gone.
 
 ## Page reading (Naukri and Resdex)
 
@@ -176,7 +162,6 @@ replace the personal data the same way, and never commit a real candidate's page
   - the text reader (`pageread/text.ts`) reads that container's visible text.
   The structure reader wins on every field it gives; the text reader only fills the gaps.
 - **What the text reader sees.** Where the container exists, only its text is read. The rest of the page holds the recruiter's header and other candidates.
-- **Candidate text for screening.** Each read also keeps the candidate's own text: their block of the page (from their name to where the similar profiles start) and the attached CV text, up to 30000 characters (`SCREEN_TEXT_MAX`). It stays in the panel's memory for screening, is never written to drafts, and is cleared when the page changes. If the reader cannot tell where the candidate starts, no page text is kept, so the recruiter's own header is never passed on.
 - **Naukri pages outside Resdex are not read.** Only Resdex profiles are read today. Reading another Naukri page needs a saved copy of a real one to build and test against.
 - **Notes.** Things to confirm on the call (phone not revealed, CTC split, serving notice, hidden locations) show as notes. They are not guessed into fields.
 - **The CV is the primary source.** A CV is scanned as soon as it is attached, by hand or from Resdex. Its values replace values read from the page, never typed ones. Each replaced page value is listed with "Use page value" to put it back. If the name or date of birth differs, the panel warns that the CV may be another person's. Email is still never filled from the CV; it stays a suggestion.

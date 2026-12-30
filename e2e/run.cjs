@@ -38,11 +38,11 @@ const PARSED_ANANYA = {
 const ROLES = [
   { id: "r1", jobCode: "PO-7F3K2M", title: "Credit Risk Analyst", clientName: "EXL", bandLevel: "B2, C1 · 4-9 yrs", locations: ["Gurgaon"], today: false,
     mustHaveSkills: ["SAS", "SQL", "Credit risk scorecards"], greenSignals: ["Basel", "Big 4"], naukriSearchString: '("credit risk" OR "risk analytics") AND (SAS OR Python)',
-    description: "Builds and monitors retail credit scorecards.", benchmark: { available: true, count: 5 } },
+    description: "Builds and monitors retail credit scorecards.\nReports to the risk head." },
   { id: "r2", jobCode: "PO-2A9QX1", title: "Data Engineer", clientName: "Acme Bank", bandLevel: "C1 · 5-8 yrs", locations: ["Pune", "Bengaluru"], today: true,
-    mustHaveSkills: ["Spark", "Airflow"], greenSignals: [], naukriSearchString: null, description: "", benchmark: { available: false, count: 0 } },
+    mustHaveSkills: ["Spark", "Airflow"], greenSignals: [], naukriSearchString: null, description: "" },
   { id: "gone", jobCode: "PO-GONE01", title: "Closed Role", clientName: "Old Client", bandLevel: "", locations: [], today: false,
-    mustHaveSkills: [], greenSignals: [], naukriSearchString: null, description: "", benchmark: { available: false, count: 0 } },
+    mustHaveSkills: [], greenSignals: [], naukriSearchString: null, description: "" },
 ];
 const ROLES_SEARCH = ROLES[0].naukriSearchString;
 const summaryOf = ({ id, jobCode, title, clientName, bandLevel, locations, today }) => ({ id, jobCode, title, clientName, bandLevel, locations, today });
@@ -52,8 +52,7 @@ const SCREEN_PROFILE_KEYS = ["currentCompany", "currentDesignation", "employment
   "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
   "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, roleQueries: [], screens: [], screen429: false, screen502: false, screenDelay: 0,
-  chats: [], chatClears: [], chatDelay: 0 };
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, screens: [], screenGone: false, screen429: false, screen502: false, screenDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
@@ -73,17 +72,11 @@ const server = http.createServer((req, res) => {
     }
     if (req.headers.authorization !== `Bearer ${"a".repeat(64)}` || !state.tokenValid)
       return env(res, 401, { message: "Pairing revoked or invalid. Pair the extension again from the portal.", data: { unpaired: true } });
-    // An older server has no v2 routes: its 404 is a plain page, not the JSON envelope.
+    // A server without these routes answers as api.uhire.in does: a 404 inside the usual envelope.
     if (state.noV2 && /^\/api\/v1\/ext\/(job-roles|screen|copilot)/.test(url.pathname)) {
-      res.writeHead(404, { "Content-Type": "text/html" });
-      return res.end(`<!DOCTYPE html><pre>Cannot ${req.method} ${url.pathname}</pre>`);
+      return env(res, 404, { message: `Endpoint '${req.method} ${url.pathname}' not found`, data: { path: url.pathname, method: req.method } });
     }
-    if (url.pathname === "/api/v1/ext/job-roles") {
-      const q = (url.searchParams.get("q") || "").toLowerCase();
-      state.roleQueries.push(q);
-      const hits = ROLES.filter((r) => !q || [r.title, r.jobCode, r.clientName].some((x) => x.toLowerCase().includes(q)));
-      return env(res, 200, { data: { jobRoles: hits.slice(0, Number(url.searchParams.get("limit") || 30)).map(summaryOf) } });
-    }
+    if (url.pathname === "/api/v1/ext/job-roles") return env(res, 200, { data: { jobRoles: ROLES.slice(0, Number(url.searchParams.get("limit"))).map(summaryOf) } });
     if (url.pathname.startsWith("/api/v1/ext/job-roles/")) {
       const id = decodeURIComponent(url.pathname.split("/").pop());
       const role = ROLES.find((r) => r.id === id && id !== "gone");
@@ -91,23 +84,13 @@ const server = http.createServer((req, res) => {
       const { today, ...full } = role;
       return env(res, 200, { data: full });
     }
-    if (url.pathname === "/api/v1/ext/copilot/chat" && req.method === "DELETE") {
-      state.chatClears.push(url.searchParams.get("jobRoleId"));
-      return env(res, 200, { message: "Conversation cleared", data: {} });
-    }
-    if (url.pathname === "/api/v1/ext/copilot/chat") {
-      state.chats.push(body);
-      const usage = { used: state.chats.length, limit: 40, resetsAt: new Date(Date.now() + 3600e3).toISOString() };
-      const reply = `About ${body.jobRoleId}${body.screeningId ? ` and screening ${body.screeningId}` : ""}:\nProbe SAS depth. <b>not html</b>`;
-      return setTimeout(() => env(res, 200, { data: { reply, usage } }), state.chatDelay);
-    }
     if (url.pathname === "/api/v1/ext/screen") {
       state.screens.push(body);
+      if (state.screenGone) return env(res, 404, { message: "Endpoint 'POST /api/v1/ext/screen' not found", data: { path: url.pathname } });
       if (state.screen502) return env(res, 502, { message: "Screening could not finish. Try again in a minute." });
       if (state.screen429) return env(res, 429, { message: "You have used this hour's screenings.", data: { retryAfter: 3 } });
-      const verdict = { screeningId: `s${state.screens.length}`, jobRoleId: body.jobRoleId, tier: "STRONG SHORTLIST", matchScore: 82,
-        summary: ["Four years of credit risk analytics in BFSI."], strengths: ["SAS and SQL scorecards"], gaps: ["No Basel exposure shown"],
-        mustHaveMissing: ["Credit risk scorecards"], benchmarkUsed: true, benchmarkCount: 5, screenedAt: new Date().toISOString() };
+      const verdict = { matchScore: 82, summary: ["Four years of credit risk analytics in BFSI."], strengths: ["SAS and SQL scorecards"],
+        gaps: ["No Basel exposure shown"], suggestedQA: [{ question: "Walk me through a scorecard you built.", idealAnswer: "Names the data and the cut-off.", confidence: 0.9 }] };
       return setTimeout(() => env(res, 200, { data: verdict }), state.screenDelay);
     }
     if (url.pathname === "/api/v1/ext/me") return env(res, 200, { data: { fullName: "Priya Verma", email: "priya@uhire.in" } });
@@ -180,27 +163,21 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("pairing sends cleaned code + deviceInfo", state.pairBody.code === "AB12CD" && !!state.pairBody.deviceInfo, JSON.stringify(state.pairBody));
   check("header shows paired recruiter", (await page.textContent("#who")).includes("Paired as Priya Verma"));
 
-  // 1b. Job role picker (v2)
-  await page.waitForSelector(".rolebar:not([hidden]) .role-none");
-  check("role bar asks for a role", (await page.textContent(".role-head")).includes("Pick a role"));
-  await page.click(".role-head .btn");
-  await page.waitForSelector(".role-row");
-  const rowTitles = await page.locator(".role-row .rr-title").allTextContents();
-  check("roles listed with today's first and a Today tag", rowTitles[0] === "Data EngineerToday" && rowTitles.length === 3, rowTitles.join(" | "));
-  await page.type(".role-search", "exl", { delay: 30 });
-  await page.waitForFunction(() => document.querySelectorAll(".role-row").length === 1);
-  check("search filters through the server after the pause", state.roleQueries.at(-1) === "exl" && !state.roleQueries.includes("e") && !state.roleQueries.includes("ex"), state.roleQueries.join(","));
-  await page.type(".role-search", "zzz", { delay: 30 });
-  await page.waitForFunction(() => /No roles match/.test(document.querySelector(".role-results")?.textContent || ""));
-  check("no match says so", true);
-  await page.fill(".role-search", "");
-  await page.type(".role-search", "credit", { delay: 30 });
-  await page.waitForFunction(() => document.querySelectorAll(".role-row").length === 1);
-  await page.click(".role-row");
+  // 1b. Job role dropdown
+  const roleSelect = page.locator(".role-select");
+  const pickRole = (label) => page.evaluate((t) => [...document.querySelectorAll(".role-select option")].find((o) => o.textContent.includes(t)).value, label)
+    .then((v) => roleSelect.selectOption(v));
+  await page.waitForFunction(() => document.querySelectorAll(".rolebar:not([hidden]) .role-select option").length === 4);
+  const groups = await page.locator(".role-select optgroup").evaluateAll((gs) => gs.map((g) => `${g.label}: ${[...g.children].map((o) => o.textContent).join(", ")}`));
+  check("dropdown lists the assigned roles, today's first", groups[0] === "Today: Data Engineer · Acme Bank · PO-2A9QX1" && groups[1].startsWith("Other assigned roles: Credit Risk Analyst · EXL · PO-7F3K2M"), groups.join(" | "));
+  check("no role chosen to start with", (await roleSelect.inputValue()) === "" && (await page.locator(".role-card").count()) === 0);
+  check("no Copilot tab", await page.locator("#tabs").isHidden() && (await page.locator(".copilot").count()) === 0);
+  await pickRole("Credit Risk Analyst");
   await page.waitForSelector(".role-card .rs-box");
-  check("chosen role shown with its job code", (await page.textContent(".role-title")).includes("Credit Risk Analyst") && (await page.textContent(".role-code")) === "PO-7F3K2M");
   check("role card shows must-haves and green signals as chips",
-    (await page.locator(".role-card .chip.must").allTextContents()).join("|") === "SAS|SQL|Credit risk scorecards" && (await page.locator(".role-card .chip.green").count()) === 2);
+    (await page.locator(".role-card .chip.must").allTextContents()).join("|") === "SAS|SQL|Credit risk scorecards" && (await page.locator(".role-card .chip.green").allTextContents()).join("|") === "Basel|Big 4");
+  await page.click(".role-desc > summary");
+  check("role card shows the job description with its line breaks", (await page.locator(".jd-box").innerText()) === "Builds and monitors retail credit scorecards.\nReports to the risk head.");
   // Chrome cannot grant clipboard access to an extension origin in a test, so record what is written.
   const recordClipboard = () => page.evaluate(() => { window.__clip = null; navigator.clipboard.writeText = async (t) => { window.__clip = t; }; });
   await recordClipboard();
@@ -213,26 +190,25 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   const storedRole = (await sw.evaluate(() => chrome.storage.local.get("jobRole"))).jobRole;
   check("chosen role stored as id, title and job code", storedRole && Object.keys(storedRole).sort().join() === "id,jobCode,title" && storedRole.id === "r1" && storedRole.title === "Credit Risk Analyst" && storedRole.jobCode === "PO-7F3K2M", JSON.stringify(storedRole));
   await shot("01b-role");
-  // A role without a search string.
-  await page.click(".role-head .btn.link");
-  await page.waitForSelector(".role-row");
-  await page.click(".role-row >> text=Data Engineer");
+  // A role with nothing filled in says so.
+  await pickRole("Data Engineer");
   await page.waitForFunction(() => /No search string on this role yet/.test(document.querySelector(".role-card")?.textContent || ""));
-  check("a role without a search string says so", true);
-  // A role that is gone is cleared without fuss.
-  await page.click(".role-head .btn.link");
-  await page.waitForSelector(".role-row");
-  await page.click(".role-row >> text=Closed Role");
-  await page.waitForFunction(() => /Pick a role/.test(document.querySelector(".role-head")?.textContent || ""));
-  check("a role that returns 404 is cleared and the bar asks for a role", !(await sw.evaluate(() => chrome.storage.local.get("jobRole"))).jobRole);
-  await page.click(".role-head .btn");
-  await page.waitForSelector(".role-row");
-  await page.click(".role-row >> text=Credit Risk Analyst");
+  check("a role without a search string or green signals says so", (await page.textContent(".role-card")).includes("No green signals on this role yet."));
+  // A role that is gone is cleared and leaves the dropdown.
+  await pickRole("Closed Role");
+  await page.waitForFunction(() => /closed or no longer assigned/.test(document.querySelector(".role-msg")?.textContent || ""));
+  await page.waitForTimeout(100);
+  check("a role that returns 404 is cleared and leaves the dropdown", !(await sw.evaluate(() => chrome.storage.local.get("jobRole"))).jobRole
+    && (await roleSelect.inputValue()) === "" && !(await roleSelect.textContent()).includes("Closed Role"));
+  await page.click(".role-refresh");
+  await page.waitForFunction(() => document.querySelectorAll(".role-select option").length === 4 && document.querySelector(".role-msg").hidden);
+  check("Refresh loads the assigned roles again", true);
+  await pickRole("Credit Risk Analyst");
   await page.waitForSelector(".role-card .rs-box");
   await page.reload();
   // After a restart the card starts folded.
   await page.waitForSelector(".role-card .rs-box", { state: "attached" });
-  check("the chosen role survives a restart", (await page.textContent(".role-title")).includes("Credit Risk Analyst"));
+  check("the chosen role survives a restart", (await roleSelect.inputValue()) === "r1");
   await page.waitForSelector(".form");
 
   // 2. Empty save
@@ -483,96 +459,9 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && /past job/.test(notes2) && /₹ 0/.test(notes2) && (await val("firstName")) === "Meera" && (await val("ugDegree")) === "BA", notes2.slice(0, 120));
   check("typed values are never overwritten by a page read", (await val("expectedCTC")) === "9" && (await src("expectedCTC")) === "typed");
 
-  // Screening (v2): the chosen role is Credit Risk Analyst (PO-7F3K2M).
-  await page.waitForSelector(".screen:not([hidden]) .screen-btn:not([disabled])");
-  await page.click(".screen-btn");
-  await page.waitForSelector(".verdict");
-  const screened = state.screens.at(-1);
-  const verdictText = await page.textContent(".verdict");
-  check("screening shows the tier, the JD match bar, the basis and the fixed line", (await page.textContent(".verdict .tier")) === "STRONG SHORTLIST"
-    && (await page.textContent(".score-label")) === "JD match 82 / 100" && verdictText.includes("Based on 5 interviewed profiles")
-    && verdictText.includes("A verdict means open and read. It never rejects anyone.") && verdictText.includes("Credit risk scorecards"), verdictText.slice(0, 160));
-  check("screening sends the role, whitelisted fields and the page text without personal details", screened.jobRoleId === "r1" && screened.platform === "resdex"
-    && screened.profileUrl === "https://resdex.naukri.com/v3/preview" && Object.keys(screened.profile).every((k) => SCREEN_PROFILE_KEYS.includes(k))
-    && screened.profile.expectedCTC === 9 && typeof screened.resumeText === "string" && screened.resumeText.length > 50
-    && !/meera|iyer|@|1999/i.test(JSON.stringify(screened)) && !("resumePdfBase64" in screened), JSON.stringify(screened).slice(0, 200));
-  check("screening leaves the form alone", (await val("remarks")) === "" && (await val("expectedCTC")) === "9");
-  const draftVerdicts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
-  check("the verdict is kept in this page's draft under the role", Object.entries(draftVerdicts.drafts || {}).some(([k, d]) => k.includes("f=previous") && d.verdicts?.r1?.verdict.tier === "STRONG SHORTLIST"));
-  check("no Screen again while nothing has changed", (await page.locator(".screen-again").count()) === 0);
-  await page.click(".add-verdict");
-  check("Add verdict to remarks adds one line, marked typed", (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && (await src("remarks")) === "typed");
-  await page.click(".add-verdict");
-  check("the same verdict is not added twice", (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && /already in Remarks/.test(await page.textContent(".verdict")));
-  await shot("08d-verdict");
-
-  // Copilot tab (v2)
-  const capturesBeforeCopilot = state.captures.length;
-  await page.click(".tab >> text=Copilot");
-  await page.waitForSelector("#copilot:not([hidden]) .cp-input");
-  check("Copilot tab shows the chat and hides the capture screen, with This profile attached", await page.locator("#main").isHidden()
-    && (await page.textContent(".cp-chip")).includes("This profile"));
-  state.chatDelay = 800;
-  await page.fill(".cp-input", "What should I probe on the call?");
-  await page.press(".cp-input", "Enter");
-  await page.waitForSelector(".cp-msg.waiting");
-  check("the input is disabled while waiting", await page.locator(".cp-input").isDisabled());
-  await page.waitForSelector(".cp-msg.copilot:not(.waiting)");
-  state.chatDelay = 0;
-  const chat1 = state.chats.at(-1);
-  const verdictId = state.screens.length ? `s${state.screens.findIndex((b) => b === screened) + 1}` : "";
-  check("Enter sends the role, the screening on screen and the message", chat1.jobRoleId === "r1" && chat1.screeningId === verdictId && chat1.message === "What should I probe on the call?", JSON.stringify(chat1));
-  const replyText = await page.locator(".cp-msg.copilot .cp-text").last().evaluate((e) => e.textContent);
-  check("the reply shows as plain text with its line breaks, no HTML", replyText.includes(":\nProbe SAS depth.") && replyText.includes("<b>not html</b>")
-    && (await page.locator(".cp-log b").count()) === 0, JSON.stringify(replyText));
-  check("usage meter: 1 of 40 this hour", (await page.textContent(".cp-usage")) === "1 of 40 this hour");
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: path.join(SHOTS, "08e-copilot.png") });
-  await page.fill(".cp-input", "line one");
-  await page.press(".cp-input", "Shift+Enter");
-  await page.type(".cp-input", "line two");
-  check("Shift+Enter adds a line and sends nothing", (await page.inputValue(".cp-input")) === "line one\nline two" && state.chats.length === 1);
-  await page.press(".cp-input", "Control+Enter");
-  await page.waitForTimeout(300);
-  check("Ctrl+Enter on the Copilot tab does not save the candidate", state.captures.length === capturesBeforeCopilot);
-  await page.fill(".cp-input", "");
-  await page.click(".cp-chip-x");
-  await page.fill(".cp-input", "Is Meera Iyer a fit?");
-  await page.press(".cp-input", "Enter");
-  await page.waitForFunction(() => document.querySelectorAll(".cp-msg.copilot:not(.waiting)").length === 2);
-  const chat2 = state.chats.at(-1);
-  check("detaching the profile sends no screening", !("screeningId" in chat2) && (await page.locator(".cp-chip").count()) === 0);
-  check("the candidate's name is left out of a message, and the recruiter is told", chat2.message === "Is [name] [name] a fit?"
-    && (await page.textContent(".cp-msg.me:last-of-type .cp-note, .cp-log")).includes("Personal details were left out"), chat2.message);
-  await page.click(".cp-clear");
-  await page.waitForFunction(() => document.querySelectorAll(".cp-msg").length === 0);
-  check("Clear chat clears the conversation for the role", state.chatClears.at(-1) === "r1");
-  const chatStore = JSON.stringify(await sw.evaluate(() => chrome.storage.local.get(null)));
-  check("nothing from the chat is written to storage", !chatStore.includes("Probe SAS depth") && !chatStore.includes("What should I probe"));
-  await page.click(".tab >> text=Capture");
-  check("back on Capture, the form is as it was", await page.locator("#copilot").isHidden() && (await val("expectedCTC")) === "9"
-    && (await val("remarks")) === "Screened for PO-7F3K2M: STRONG SHORTLIST, 82" && (await page.locator(".verdict").count()) === 1);
-
-  // A verdict belongs to one role: another role hides it, and coming back shows it again.
-  await page.click(".verdict-actions >> text=Screen for another role");
-  await page.waitForSelector(".role-picker:not([hidden]) .role-row");
-  check("Screen for another role opens the role picker", true);
-  await page.click(".role-row >> text=Data Engineer");
-  await page.waitForFunction(() => !document.querySelector(".verdict") && !!document.querySelector(".screen-btn"));
-  check("changing the role clears the verdict from view", (await page.textContent(".screen-head")).includes("PO-2A9QX1"));
-  state.screen502 = true;
-  await page.click(".screen-btn");
-  await page.waitForSelector(".screen .notice.bad");
-  check("502 shows the server's message with Try again", (await page.textContent(".screen .notice.bad")).includes("Screening could not finish. Try again in a minute.")
-    && (await page.locator(".screen .notice.bad .btn.link").textContent()) === "Try again");
-  state.screen502 = false;
-  await page.click(".screen .notice.bad .btn.link");
-  await page.waitForSelector(".verdict");
-  check("Try again screens for the new role", state.screens.at(-1).jobRoleId === "r2" && (await page.textContent(".verdict-top")).includes("for PO-2A9QX1"));
-  await page.click(".role-head .btn.link");
-  await page.click(".role-row >> text=Credit Risk Analyst");
-  await page.waitForFunction(() => /for PO-7F3K2M/.test(document.querySelector(".verdict-top")?.textContent || ""));
-  check("back on the first role, its own verdict shows again", (await page.textContent(".score-label")) === "JD match 82 / 100");
+  // Quick screen needs a CV and never runs by itself.
+  await page.waitForSelector(".screen:not([hidden])");
+  check("Quick screen waits for the CV and says so", await page.locator(".screen-btn").isDisabled() && (await page.textContent(".screen-hint")).includes("Attach the CV"));
   // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
@@ -585,13 +474,62 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   check("page value can be put back, and the field is no longer flagged", (await val("firstName")) === "Meera" && (await src("firstName")) === "page"
     && !(await field("firstName").getAttribute("class")).includes("flag"));
   await shot("09-cv-primary");
-  check("Screen again is offered once the CV changed the form", (await page.locator(".screen-again").count()) === 1);
+  await page.waitForTimeout(500);
+  check("attaching a CV never screens by itself", state.screens.length === 0 && (await page.locator(".screen-btn").isEnabled()));
+
+  // The chosen role is Credit Risk Analyst (PO-7F3K2M).
+  const remarksBefore = await val("remarks");
+  await page.click(".screen-btn");
+  await page.waitForSelector(".verdict");
+  const screened = state.screens.at(-1);
+  const verdictText = await page.textContent(".verdict");
+  check("the result shows the score, its band, the summary, strengths, gaps and the fixed line", (await page.textContent(".score-num")) === "82 / 100"
+    && (await page.textContent(".score-label")) === "Strong match" && ["Four years of credit risk", "SAS and SQL scorecards", "No Basel exposure", "Green signals are not scored", "never blocks Save"].every((t) => verdictText.includes(t)), verdictText.slice(0, 160));
+  await page.click(".call-qs > summary");
+  check("call questions open with their ideal answers", await page.locator(".call-qs li div").isVisible() && (await page.locator(".call-qs li").innerText()).includes("Walk me through a scorecard"));
+  check("Quick screen sends the role, the CV and whitelisted fields only", Object.keys(screened).sort().join() === "jobRoleId,profile,resumeFilename,resumePdfBase64"
+    && screened.jobRoleId === "r1" && screened.resumePdfBase64.startsWith("JVBER") && Object.keys(screened.profile).every((k) => SCREEN_PROFILE_KEYS.includes(k))
+    && screened.profile.expectedCTC === 9, JSON.stringify(screened.profile).slice(0, 200));
+  check("screening leaves the form alone", (await val("remarks")) === remarksBefore && (await val("expectedCTC")) === "9");
+  const draftVerdicts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
+  check("the result is kept in this page's draft under the role", Object.entries(draftVerdicts.drafts || {}).some(([k, d]) => k.includes("f=previous") && d.verdicts?.r1?.verdict.matchScore === 82));
+  check("no Screen again while nothing has changed", (await page.locator(".screen-again").count()) === 0);
+  const LINE = "Quick screen for PO-7F3K2M: 82/100, Strong match";
+  await page.click(".add-verdict");
+  check("Add to remarks adds one line, marked typed", (await val("remarks")).endsWith(LINE) && (await src("remarks")) === "typed");
+  await page.click(".add-verdict");
+  check("the same result is not added twice", (await val("remarks")).split(LINE).length === 2 && /already in Remarks/.test(await page.textContent(".verdict")));
+  await shot("08d-verdict");
+
+  // A result belongs to one role: another role hides it, and coming back shows it again.
+  await pickRole("Data Engineer");
+  await page.waitForFunction(() => !document.querySelector(".verdict") && !!document.querySelector(".screen-btn"));
+  check("changing the role clears the result from view", (await page.textContent(".screen-head")).includes("PO-2A9QX1"));
+  state.screenGone = true;
+  await page.click(".screen-btn");
+  await page.waitForSelector(".screen .notice.bad");
+  check("a server without the screening endpoint says so and keeps the role", (await page.textContent(".screen .notice.bad")).includes("not available on Uhire yet") && (await roleSelect.inputValue()) === "r2");
+  state.screenGone = false;
+  state.screen502 = true;
+  await page.click(".screen-btn");
+  await page.waitForFunction(() => /Screening could not finish/.test(document.querySelector(".screen .notice.bad")?.textContent || ""));
+  check("502 shows the server's message with Try again", (await page.locator(".screen .notice.bad .btn.link").textContent()) === "Try again");
+  state.screen502 = false;
+  await page.click(".screen .notice.bad .btn.link");
+  await page.waitForSelector(".verdict");
+  check("Try again screens for the new role", state.screens.at(-1).jobRoleId === "r2");
+  await pickRole("Credit Risk Analyst");
+  await page.waitForSelector(".verdict");
+  check("back on the first role, its own result shows again", (await page.textContent(".screen-head")).includes("PO-7F3K2M") && state.screens.at(-1).jobRoleId === "r2");
+  await input("expectedCTC").fill("10");
+  await page.waitForSelector(".screen-again");
+  check("Screen again is offered once the form changed", true);
   // A screening still running when the recruiter moves on is dropped, not shown on the next page.
   state.screenDelay = 2500;
   const screensBefore = state.screens.length;
   await page.click(".screen-again");
   await page.waitForSelector(".screen-loading");
-  check("screening shows a loading state", (await page.textContent(".screen-loading")).includes("Screening…"));
+  check("screening shows a loading state", (await page.textContent(".screen-loading")).includes("Screening the CV…"));
 
   // Resdex lazy loads the CV frame: the panel looks again for a few seconds.
   // The form holds typed work, so the panel asks; the read button itself captures the new page
@@ -702,12 +640,12 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await rdx.close();
   await page.bringToFront();
 
-  // 9b. An older server without v2: no role bar, capture as before.
+  // 9b. A server without the job role endpoints (a chosen role is stored): capture as before.
   state.noV2 = true;
   await page.reload();
   await page.waitForSelector(".form");
   await page.waitForFunction(() => document.querySelector(".rolebar")?.hidden === true, null, { timeout: 5000 }).catch(() => {});
-  check("older server: role bar, screening and Copilot tab hidden, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true && document.querySelector(".screen")?.hidden === true && document.querySelector("#tabs")?.hidden === true) && (await save.count()) === 1);
+  check("server without job roles: no role bar, no Quick screen, no raw error, capture still there", await page.evaluate(() => document.querySelector(".rolebar")?.hidden === true && document.querySelector(".screen")?.hidden === true && document.querySelector("#tabs")?.hidden === true && !/Endpoint/.test(document.body.innerText)) && (await save.count()) === 1);
   state.noV2 = false;
 
   // 10. Revoked pairing

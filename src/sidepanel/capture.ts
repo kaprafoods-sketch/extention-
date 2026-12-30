@@ -59,11 +59,6 @@ export class CaptureView {
   private autoReadKey = "";
   private pageNotesList: string[] = [];
   private pageDropped: Dropped[] = [];
-  /**
-   * The candidate's text from the last read of this page (their block and the attached CV text).
-   * Memory only: never in drafts, cleared on every page change. Screening reads it.
-   */
-  private pageText = "";
   /** Fields where the page and the CV differ: the only fields that carry a badge. */
   private flags = new Set<string>();
   /** The panel's own checks on the CV (experience mismatch, career gap, someone else's CV). */
@@ -106,7 +101,10 @@ export class CaptureView {
 
   private tabListeners: (() => void)[] = [];
 
-  /** Screening against the chosen job role (v2). Hidden on a server without v2. */
+  /** The CV being read by Uhire right now, if any. */
+  private readingPdf: { base64: string; name: string } | null = null;
+
+  /** Quick screen against the chosen job role. Hidden on a server without the job role endpoints. */
   private screen: ScreenView;
 
   constructor(private root: HTMLElement, private token: string, private onUnpaired: (message: string) => void,
@@ -115,11 +113,9 @@ export class CaptureView {
       token,
       onUnpaired: (m) => this.onUnpaired(m),
       pageKey: () => urlKey(this.profileUrl),
-      profileUrl: () => stableProfileUrl(this.profileUrl),
-      platform: () => this.platform,
       values: () => this.form.getValues(),
-      pageText: () => this.pageText,
       pdf: () => this.pdf,
+      readingCv: () => !!this.pdf && this.readingPdf === this.pdf,
       setRemarks: (text) => { this.form.setValue("remarks", text); this.onFieldInput("remarks"); },
       saveDraft: () => this.flushDraft(),
     }, roles);
@@ -152,19 +148,9 @@ export class CaptureView {
     await this.loadPage(this.tabUrl);
   }
 
-  /** The screening showing for this page and role (Copilot attaches it). Null on the Saved screen. */
-  shownScreening(): { screeningId: string; label: string } | null {
-    return this.body.contains(this.form.el) ? this.screen.shownScreening() : null;
-  }
-
   /** The form's current values (Copilot keeps the candidate's personal details out of messages). */
   formValues(): FormValues {
     return this.form.getValues();
-  }
-
-  /** The candidate's text read from this page, for screening ("" until the page is read). */
-  get candidatePageText(): string {
-    return this.pageText;
   }
 
   dispose(): void {
@@ -346,7 +332,6 @@ export class CaptureView {
     this.renderCv(draft?.hadCv ? { text: "Draft restored. Attach the CV again, it is not kept in drafts." } : undefined);
     this.pageNotesList = [];
     this.pageDropped = [];
-    this.pageText = "";
     this.screen.pageChanged(draft?.verdicts);
     this.formIdentity = null;
     this.readGen++;
@@ -703,7 +688,6 @@ export class CaptureView {
     this.formIdentity ??= who;
     this.lastRead = { key: urlKey(forUrl), who };
     this.autoReadKey = urlKey(forUrl);
-    if (read.profileText) this.pageText = read.profileText;
 
     // Remarks are the recruiter's to write: what the page offers for them is added on save only.
     const { remarks: found, ...readValues } = read.values;
@@ -958,11 +942,16 @@ export class CaptureView {
     const pdf = this.pdf;
     const forUrl = urlKey(this.profileUrl);
     this.renderCv(undefined, "Reading CV…");
+    // Quick screen waits for the CV's values: it sends the form along with the CV.
+    this.readingPdf = pdf;
+    this.screen.render();
     const res = await api.parseCv(this.token, pdf.base64, pdf.name);
+    if (this.readingPdf === pdf) this.readingPdf = null;
     // The recruiter may have moved to another candidate while the CV was read: drop the result.
     if (this.disposed || this.pdf !== pdf || urlKey(this.profileUrl) !== forUrl) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
+      this.screen.render();
       return this.renderCv({ text: res.message, bad: true });
     }
     this.parsed = res.data.parsed ?? {};

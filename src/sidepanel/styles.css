@@ -239,26 +239,11 @@ details.section:not([open]) { padding-bottom: 0; }
 
 /* Role bar (v2): which job role the recruiter works on, under the header */
 .rolebar { background: var(--wash); border-bottom: 1px solid var(--primary); padding: 6px 16px; }
-.role-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.role-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-.role-title { flex: 1; min-width: 0; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.role-code { font-weight: normal; color: var(--muted); margin-left: 6px; font-size: 12px; }
-.role-none { flex: 1; font-weight: bold; }
-.role-picker { margin-top: 6px; }
-.role-search-row { display: flex; gap: 8px; align-items: center; }
-.role-search { flex: 1; font: inherit; padding: 6px 8px; border: 1px solid var(--secondary); color: var(--accent); }
-.role-results { margin-top: 6px; max-height: 260px; overflow: auto; }
-.role-list { list-style: none; margin: 0; padding: 0; }
-.role-row {
-  display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; gap: 2px;
-  font: inherit; color: var(--accent); background: #fff; border: 1px solid var(--primary); border-top: 0;
-  padding: 6px 8px; cursor: pointer;
-}
-.role-list li:first-child .role-row { border-top: 1px solid var(--primary); }
-.role-row:hover, .role-row.current { background: var(--primary); }
-.rr-title { font-weight: bold; }
-.rr-meta { font-size: 12px; }
-.tag-today { margin-left: 6px; background: var(--accent); color: #fff; font-size: 10px; font-weight: bold; padding: 1px 6px; text-transform: uppercase; }
+.role-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.role-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
+/* The dropdown takes the full width under its label, so the job code is not cut off. */
+.role-select { order: 1; flex: 1 0 100%; width: 100%; min-width: 0; font: inherit; font-weight: bold; color: var(--accent); background: #fff; border: 1px solid var(--secondary); padding: 6px 8px; }
+.role-msg { margin-top: 4px; font-size: 12px; }
 .role-card { margin-top: 4px; }
 .role-card summary { cursor: pointer; font-size: 12px; }
 .role-facts { margin: 6px 0; font-size: 12px; }
@@ -270,6 +255,8 @@ details.section:not([open]) { padding-bottom: 0; }
 .chip.green { background: var(--primary); border-color: var(--primary); }
 .role-search-string { margin: 8px 0 4px; }
 .rs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.role-desc { margin: 8px 0; }
+.jd-box { margin-top: 4px; padding: 8px; background: #fff; border: 1px solid var(--primary); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; max-height: 260px; overflow: auto; }
 .rs-box { margin: 0; padding: 8px; background: #fff; border: 1px solid var(--secondary); white-space: pre-wrap; word-break: break-word; font: 12px/1.4 Consolas, Menlo, monospace; max-height: 140px; overflow: auto; }
 
 /* Screening (v2) */
@@ -282,21 +269,19 @@ details.section:not([open]) { padding-bottom: 0; }
 .skel.w60 { width: 60%; } .skel.w75 { width: 75%; } .skel.w90 { width: 90%; }
 @keyframes skel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
-.verdict-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.tier { font-size: 11px; font-weight: bold; padding: 2px 8px; letter-spacing: 0.04em; }
-.tier-1 { background: var(--accent-dark); color: #fff; }
-.tier-2 { background: var(--accent); color: #fff; }
-.tier-3 { background: var(--secondary); color: var(--accent-dark); }
-.tier-4 { background: var(--primary); color: var(--accent-dark); }
-/* REJECT is styled as neutral on purpose: a verdict never rejects anyone. */
-.tier-5 { background: #fff; color: var(--muted); border: 1px solid var(--muted); }
+.verdict-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.score-num { font-size: 20px; font-weight: bold; }
 .score { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; }
-.score-label { white-space: nowrap; }
 .score-bar { flex: 1; height: 6px; background: var(--wash); border: 1px solid var(--primary); }
 .score-fill { display: block; height: 100%; background: var(--secondary); }
 .v-list { margin: 4px 0; }
 .v-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
 .v-list ul { margin: 2px 0 0; padding-left: 18px; }
+.call-qs { margin: 6px 0; }
+.call-qs > summary { cursor: pointer; font-size: 12px; font-weight: bold; }
+.call-qs ol { margin: 4px 0 0; padding-left: 20px; font-size: 13px; }
+.call-qs li { margin-bottom: 8px; }
+.call-qs li div { margin-top: 2px; font-size: 12px; }
 .basis { font-size: 12px; margin-top: 6px; }
 .fixed-line { font-size: 12px; margin-top: 2px; font-style: italic; }
 .verdict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }

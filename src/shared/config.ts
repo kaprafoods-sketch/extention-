@@ -11,6 +11,7 @@ export const PDF_MAX_BYTES = Math.floor(6.5 * 1024 * 1024);
 export const BODY_MAX_BYTES = Math.floor(9.8 * 1024 * 1024);
 
 export const EMAIL_CHECK_DEBOUNCE_MS = 400;
-export const ROLE_SEARCH_DEBOUNCE_MS = 300;
+/** The Copilot tab. Off: the Uhire backend has no Copilot endpoints. Build with VITE_COPILOT=on to show it. */
+export const COPILOT_ENABLED: boolean = import.meta.env?.VITE_COPILOT === "on";
 /** How long a Copy button says "Copied". */
 export const COPIED_MS = 2000;

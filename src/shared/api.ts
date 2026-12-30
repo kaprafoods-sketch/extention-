@@ -1,6 +1,6 @@
 /** Client for the Uhire Capture API. Every response shares one envelope; `success` is read first. */
 import { API_BASE } from "./config";
-import { ROLE_LIST_LIMIT, ROLE_LIST_LIMIT_MAX, type Platform } from "./fields";
+import { ROLE_LIST_LIMIT, type Platform } from "./fields";
 import type { ParsedCv } from "./normalize";
 import type { ScreenBody } from "./screening";
 import type { CopilotBody } from "./copilot";
@@ -114,17 +114,17 @@ export const api = {
 
   // ---- v2 -------------------------------------------------------------------------------
 
-  /** Roles assigned to the recruiter. `q` matches title, job code and client name. Read with parseRoleList. */
-  listJobRoles: (token: string, q: string, signal?: AbortSignal, limit = ROLE_LIST_LIMIT) =>
-    call<unknown>(`/api/v1/ext/job-roles?q=${encodeURIComponent(q.trim())}&limit=${Math.min(Math.max(1, Math.floor(limit)), ROLE_LIST_LIMIT_MAX)}`, { token, signal }),
+  /** Active roles assigned to the recruiter. Read with parseRoleList. */
+  listJobRoles: (token: string, signal?: AbortSignal) =>
+    call<unknown>(`/api/v1/ext/job-roles?limit=${ROLE_LIST_LIMIT}`, { token, signal }),
 
   /** One role in full. 404 "Job role not found" when it is gone or no longer assigned. Read with parseRole. */
   getJobRole: (token: string, id: string, signal?: AbortSignal) =>
     call<unknown>(`/api/v1/ext/job-roles/${encodeURIComponent(id)}`, { token, signal }),
 
   /**
-   * Screens the profile against a role. The body comes from buildScreenBody, which keeps personal
-   * details out. Read the answer with parseVerdict. 400 and 502 messages are for the recruiter.
+   * Quick screen: the attached CV against a role, scored by the portal's own AI screening. Nothing
+   * is saved on the server. Read the answer with parseVerdict. 400 and 502 messages are for the recruiter.
    */
   screen: (token: string, body: ScreenBody, signal?: AbortSignal) =>
     call<unknown>("/api/v1/ext/screen", { method: "POST", token, timeoutMs: SCREEN_TIMEOUT, body, signal }),

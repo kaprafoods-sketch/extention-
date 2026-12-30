@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/shared/api";
-import { BODY_MAX_BYTES } from "../src/shared/config";
-import { FIELDS, PERSONAL_KEYS, SCREEN_PROFILE_KEYS, SCREEN_TEXT_MAX, emptyValues, type FormValues } from "../src/shared/fields";
+import { FIELDS, PERSONAL_KEYS, SCREEN_PROFILE_KEYS, emptyValues, type FormValues } from "../src/shared/fields";
 import {
-  addToRemarks, basisLine, buildScreenBody, parseVerdict, redactPersonal, remarksLine, screenBlocker, screenInputs, screenProfile,
+  addToRemarks, buildScreenBody, parseVerdict, readStored, redactPersonal, remarksLine, scoreLabel, screenBlocker, screenInputs, screenProfile,
 } from "../src/shared/screening";
 import { NOW } from "./fixtures";
+
+const PDF = { base64: "JVBERi0xLjQK", name: "cv.pdf" };
 
 /** The contract's list of profile keys, written out again on purpose: the constant must match it exactly. */
 const CONTRACT_PROFILE_KEYS = [
@@ -85,51 +86,27 @@ describe("profile whitelist", () => {
   });
 });
 
-describe("personal details never reach the screening request", () => {
-  const body = (pdf: { base64: string; name: string } | null = null) => buildScreenBody({
-    jobRoleId: "r1", platform: "resdex", profileUrl: "https://resdex.naukri.com/v3/preview", values: fullForm(),
-    pageText: PAGE_TEXT, pdf, maxBytes: BODY_MAX_BYTES, now: NOW,
+describe("the request", () => {
+  it("is the role, the profile and the CV, with nothing personal from the form", () => {
+    const b = buildScreenBody({ jobRoleId: "r1", values: fullForm(), pdf: PDF, now: NOW });
+    expect(Object.keys(b).sort()).toEqual(["jobRoleId", "profile", "resumeFilename", "resumePdfBase64"]);
+    expect(b).toMatchObject({ jobRoleId: "r1", resumePdfBase64: PDF.base64, resumeFilename: "cv.pdf" });
+    for (const re of PERSONAL_SPOTS) expect(JSON.stringify(b.profile)).not.toMatch(re);
+    for (const k of PERSONAL_KEYS) expect(b.profile).not.toHaveProperty(k);
   });
 
-  it("not in the profile and not in the page text", () => {
-    const b = body();
-    expect(Object.keys(b).sort()).toEqual(["jobRoleId", "platform", "profile", "profileUrl", "resumeText"]);
-    const json = JSON.stringify(b);
-    for (const re of PERSONAL_SPOTS) expect(json).not.toMatch(re);
-    expect(b.resumeText).toContain("Senior Data Analyst at Northwind Analytics");
-    expect(b.resumeText).toContain("Pan India");
-    expect(b.resumeText).toContain("Built scorecards in SAS 2019 2021");
-  });
-
-  it("whatever personal value the recruiter typed, in any field", () => {
-    const values = fullForm();
-    for (const k of PERSONAL_KEYS) {
-      const b = buildScreenBody({ jobRoleId: "r1", platform: "other", profileUrl: "", values, pageText: "", pdf: null, maxBytes: BODY_MAX_BYTES, now: NOW });
-      expect(b.profile).not.toHaveProperty(k);
-      expect(JSON.stringify(b)).not.toContain(String(values[k]));
-    }
-  });
-
-  it("sends the PDF instead of the text when it fits, the text when it does not", () => {
-    const small = body({ base64: "JVBERi0xLjQK", name: "cv.pdf" });
-    expect(small.resumePdfBase64).toBe("JVBERi0xLjQK");
-    expect(small.resumeFilename).toBe("cv.pdf");
-    expect(small).not.toHaveProperty("resumeText");
-    const big = buildScreenBody({ jobRoleId: "r1", platform: "resdex", profileUrl: "", values: fullForm(), pageText: PAGE_TEXT,
-      pdf: { base64: "A".repeat(2000), name: "cv.pdf" }, maxBytes: 1500, now: NOW });
-    expect(big).not.toHaveProperty("resumePdfBase64");
-    expect(big.resumeText).toContain("Northwind");
-  });
-
-  it("caps the text and the link", () => {
-    const b = buildScreenBody({ jobRoleId: "r1", platform: "other", profileUrl: `https://x.com/${"a".repeat(600)}`, values: emptyValues(),
-      pageText: "SQL ".repeat(SCREEN_TEXT_MAX), pdf: null, maxBytes: BODY_MAX_BYTES, now: NOW });
-    expect(b.resumeText!.length).toBeLessThanOrEqual(SCREEN_TEXT_MAX);
-    expect(b.profileUrl).toBe("");
+  it("caps the file name", () => {
+    expect(buildScreenBody({ jobRoleId: "r1", values: emptyValues(), pdf: { ...PDF, name: "a".repeat(300) } }).resumeFilename).toHaveLength(150);
   });
 });
 
 describe("redactPersonal", () => {
+  it("blanks every personal detail out of a page's text and keeps the rest", () => {
+    const out = redactPersonal(PAGE_TEXT, fullForm());
+    for (const re of PERSONAL_SPOTS) expect(out).not.toMatch(re);
+    for (const kept of ["Senior Data Analyst at Northwind Analytics", "Pan India", "Built scorecards in SAS 2019 2021"]) expect(out).toContain(kept);
+  });
+
   it("keeps a page with nothing personal as it is", () => {
     expect(redactPersonal("Key skills\nSQL\nPan India\n2019 - 2021", emptyValues())).toBe("Key skills\nSQL\nPan India\n2019 - 2021");
   });
@@ -145,55 +122,64 @@ describe("redactPersonal", () => {
   });
 });
 
-describe("what screening needs", () => {
-  it("a role, then skills, page text or a PDF", () => {
-    expect(screenBlocker({ roleChosen: false, values: fullForm(), pageText: "x", hasPdf: true })).toMatch(/Pick a role/);
-    expect(screenBlocker({ roleChosen: true, values: emptyValues(), pageText: "", hasPdf: false })).toMatch(/read the page, attach the CV or add skills/);
-    expect(screenBlocker({ roleChosen: true, values: { ...emptyValues(), skills: ["SQL"] }, pageText: "", hasPdf: false })).toBeNull();
-    expect(screenBlocker({ roleChosen: true, values: emptyValues(), pageText: "Key skills", hasPdf: false })).toBeNull();
-    expect(screenBlocker({ roleChosen: true, values: emptyValues(), pageText: "", hasPdf: true })).toBeNull();
+describe("what Quick screen needs", () => {
+  it("a role, then a CV that has been read", () => {
+    expect(screenBlocker({ roleChosen: false, hasPdf: true, readingCv: false })).toMatch(/Choose a job role/);
+    expect(screenBlocker({ roleChosen: true, hasPdf: false, readingCv: false })).toMatch(/Attach the CV/);
+    expect(screenBlocker({ roleChosen: true, hasPdf: true, readingCv: true })).toMatch(/Reading the CV/);
+    expect(screenBlocker({ roleChosen: true, hasPdf: true, readingCv: false })).toBeNull();
   });
 
-  it("notices when the form or CV changed since the verdict", () => {
-    const a = screenInputs(fullForm(), PAGE_TEXT, null);
-    expect(screenInputs(fullForm(), PAGE_TEXT, null)).toBe(a);
-    expect(screenInputs({ ...fullForm(), skills: ["SQL", "Python"] }, PAGE_TEXT, null)).not.toBe(a);
-    expect(screenInputs(fullForm(), PAGE_TEXT, { base64: "JVBER", name: "cv.pdf" })).not.toBe(a);
-    // A personal field is not screened, so changing it does not ask for a new screening.
-    expect(screenInputs({ ...fullForm(), email: "other@example.com" }, PAGE_TEXT, null)).toBe(a);
+  it("notices when the form or CV changed since the result", () => {
+    const a = screenInputs(fullForm(), PDF);
+    expect(screenInputs(fullForm(), PDF)).toBe(a);
+    expect(screenInputs({ ...fullForm(), skills: ["SQL", "Python"] }, PDF)).not.toBe(a);
+    expect(screenInputs(fullForm(), { ...PDF, name: "other.pdf" })).not.toBe(a);
+    // A personal field is not sent, so changing it does not ask for a new screening.
+    expect(screenInputs({ ...fullForm(), email: "other@example.com" }, PDF)).toBe(a);
   });
 });
 
-describe("the verdict", () => {
+describe("the result", () => {
   const DATA = {
-    screeningId: "s1", jobRoleId: "r1", tier: "STRONG SHORTLIST", matchScore: 82, summary: ["Strong SAS"], strengths: ["Scorecards"],
-    gaps: ["No Basel"], mustHaveMissing: [], benchmarkUsed: true, benchmarkCount: 5, screenedAt: "2026-12-08T10:00:00.000Z",
+    matchScore: 82, summary: ["Strong SAS"], strengths: ["Scorecards"], gaps: ["No Basel"],
+    suggestedQA: [{ question: "Walk me through a scorecard you built.", idealAnswer: "Names the data and the cut-off.", confidence: 0.9 }],
+  };
+  const READ = {
+    matchScore: 82, summary: ["Strong SAS"], strengths: ["Scorecards"], gaps: ["No Basel"],
+    questions: [{ question: "Walk me through a scorecard you built.", idealAnswer: "Names the data and the cut-off." }],
   };
 
   it("reads the agreed shape", () => {
-    expect(parseVerdict(DATA)).toEqual(DATA);
+    expect(parseVerdict(DATA)).toEqual(READ);
+    expect(parseVerdict({ matchScore: 0 })).toEqual({ matchScore: 0, summary: [], strengths: [], gaps: [], questions: [] });
+    expect(parseVerdict({ ...DATA, suggestedQA: [null, "x", { idealAnswer: "no question" }] })!.questions).toEqual([]);
   });
 
-  it("refuses an unknown tier, no id or no score, and keeps the score in 0 to 100", () => {
-    expect(parseVerdict({ ...DATA, tier: "HIRE" })).toBeNull();
-    expect(parseVerdict({ ...DATA, screeningId: "" })).toBeNull();
-    expect(parseVerdict({ ...DATA, matchScore: null })).toBeNull();
-    expect(parseVerdict({ ...DATA, matchScore: "x" })).toBeNull();
+  it("refuses an answer with no score, and keeps the score in 0 to 100", () => {
+    for (const bad of [null, undefined, "", "x", true]) expect(parseVerdict({ ...DATA, matchScore: bad })).toBeNull();
     expect(parseVerdict({ ...DATA, matchScore: 140 })!.matchScore).toBe(100);
     expect(parseVerdict({ ...DATA, matchScore: 81.6 })!.matchScore).toBe(82);
     expect(parseVerdict(null)).toBeNull();
   });
 
-  it("says what it is based on", () => {
-    expect(basisLine(parseVerdict(DATA)!)).toBe("Based on 5 interviewed profiles");
-    expect(basisLine(parseVerdict({ ...DATA, benchmarkCount: 1 })!)).toBe("Based on 1 interviewed profile");
-    expect(basisLine(parseVerdict({ ...DATA, benchmarkUsed: false })!)).toBe("Based on the job description only");
+  it("names the score by the portal's bands", () => {
+    expect([100, 90, 89, 75, 74, 60, 59, 40, 39, 0].map(scoreLabel)).toEqual([
+      "Excellent match", "Excellent match", "Strong match", "Strong match", "Average match", "Average match", "Weak match", "Weak match", "Poor match", "Poor match",
+    ]);
+  });
+
+  it("drops a stored result in the older shape", () => {
+    const role = { id: "r1", title: "T", jobCode: "J" };
+    const old = { verdict: { tier: "MAYBE", matchScore: 50 }, role, inputs: "a" } as never;
+    expect(readStored({ r1: { verdict: READ, role, inputs: "a" }, r2: old })).toEqual({ r1: { verdict: READ, role, inputs: "a" } });
+    expect(readStored(undefined)).toEqual({});
   });
 
   it("adds one line to remarks, only if it fits", () => {
-    const line = remarksLine({ title: "Credit Risk Analyst", jobCode: "PO-7F3K2M" }, parseVerdict(DATA)!);
-    expect(line).toBe("Screened for PO-7F3K2M: STRONG SHORTLIST, 82");
-    expect(remarksLine({ title: "Credit Risk Analyst", jobCode: "" }, parseVerdict(DATA)!)).toBe("Screened for Credit Risk Analyst: STRONG SHORTLIST, 82");
+    const line = remarksLine({ title: "Credit Risk Analyst", jobCode: "PO-7F3K2M" }, READ);
+    expect(line).toBe("Quick screen for PO-7F3K2M: 82/100, Strong match");
+    expect(remarksLine({ title: "Credit Risk Analyst", jobCode: "" }, READ)).toBe("Quick screen for Credit Risk Analyst: 82/100, Strong match");
     expect(addToRemarks("", line, 2000)).toEqual({ remarks: line });
     expect(addToRemarks("Good on SAS\n", line, 2000)).toEqual({ remarks: `Good on SAS\n${line}` });
     expect(addToRemarks(`x\n${line}`, line, 2000)).toMatchObject({ refused: expect.stringMatching(/already/) });
@@ -202,11 +188,12 @@ describe("the verdict", () => {
 });
 
 describe("screen API call", () => {
+  const BODY = { jobRoleId: "r", profile: {}, resumePdfBase64: "x", resumeFilename: "cv.pdf" };
   afterEach(() => vi.unstubAllGlobals());
 
   it("posts the body with the token", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: true, data: { screeningId: "s1" } }), { status: 200 })));
-    const body = buildScreenBody({ jobRoleId: "r1", platform: "resdex", profileUrl: "", values: fullForm(), pageText: "", pdf: null, maxBytes: BODY_MAX_BYTES, now: NOW });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: true, data: { matchScore: 82 } }), { status: 200 })));
+    const body = buildScreenBody({ jobRoleId: "r1", values: fullForm(), pdf: PDF, now: NOW });
     await api.screen("tok", body);
     const [url, init] = vi.mocked(fetch).mock.calls[0]!;
     expect(url).toBe("https://api.uhire.in/api/v1/ext/screen");
@@ -216,10 +203,10 @@ describe("screen API call", () => {
 
   it("shows the server's 502 and 400 messages, and the 429 wait", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, message: "Screening is busy, try again shortly." }), { status: 502 })));
-    expect((await api.screen("t", { jobRoleId: "r", platform: "other", profileUrl: "", profile: {} })).message).toBe("Screening is busy, try again shortly.");
+    expect((await api.screen("t", BODY)).message).toBe("Screening is busy, try again shortly.");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, message: "Add more profile details." }), { status: 400 })));
-    expect((await api.screen("t", { jobRoleId: "r", platform: "other", profileUrl: "", profile: {} })).message).toBe("Add more profile details.");
+    expect((await api.screen("t", BODY)).message).toBe("Add more profile details.");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, message: "10 screenings an hour.", data: { retryAfter: 45 } }), { status: 429 })));
-    expect(await api.screen("t", { jobRoleId: "r", platform: "other", profileUrl: "", profile: {} })).toMatchObject({ status: 429, retryAfter: 45, message: "10 screenings an hour." });
+    expect(await api.screen("t", BODY)).toMatchObject({ status: 429, retryAfter: 45, message: "10 screenings an hour." });
   });
 });

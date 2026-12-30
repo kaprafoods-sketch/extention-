@@ -1,17 +1,16 @@
 /**
- * Screening on the capture screen: the Screen for this role button, its states, and the verdict
- * card. The capture form hosts it. Screening only reads the form: it never changes a field (the
- * recruiter's own "Add verdict to remarks" click is the one exception) and never blocks Save.
+ * Quick screen on the capture screen: the button, its states, and the result card. It runs only
+ * when the recruiter clicks it, needs a job role and an attached CV, only reads the form (the
+ * recruiter's own "Add to remarks" click is the one exception) and never blocks Save.
  *
- * A verdict belongs to one page and one role. It is kept in that page's draft under the role's
- * id, shown only while both still match, and a response that arrives after either changed is
- * dropped.
+ * A result belongs to one page and one role. It is kept in that page's draft under the role's id,
+ * shown only while both still match, and a response that arrives after either changed is dropped.
  */
 import { api } from "../shared/api";
-import { BODY_MAX_BYTES } from "../shared/config";
-import { FIELD_BY_KEY, SCREEN_SCORE_MAX, type FormValues, type Platform, type ScreenTier } from "../shared/fields";
+import { FIELD_BY_KEY, SCREEN_SCORE_MAX, type FormValues } from "../shared/fields";
+import { endpointMissing } from "../shared/roles";
 import {
-  addToRemarks, basisLine, buildScreenBody, parseVerdict, remarksLine, screenBlocker, screenInputs, type StoredVerdict,
+  addToRemarks, buildScreenBody, parseVerdict, readStored, remarksLine, scoreLabel, screenBlocker, screenInputs, type CallQuestion, type StoredVerdict,
 } from "../shared/screening";
 import { clear, fill, h } from "./dom";
 import type { RoleBar } from "./roles";
@@ -22,11 +21,10 @@ export interface ScreenHost {
   onUnpaired: (message: string) => void;
   /** The draft key of the page the form is for ("" on the Saved screen). */
   pageKey(): string;
-  profileUrl(): string;
-  platform(): Platform;
   values(): FormValues;
-  pageText(): string;
   pdf(): { base64: string; name: string } | null;
+  /** The attached CV is still being read into the form. */
+  readingCv(): boolean;
   /** Writes remarks the way typing does (marked typed, draft saved). */
   setRemarks(text: string): void;
   /** The verdicts changed: keep them in the draft. */
@@ -39,19 +37,18 @@ type State =
   | { kind: "error"; message: string; retry: boolean; roleId: string | null }
   | { kind: "wait"; message: string; until: number; roleId: string | null };
 
-export const TIER_CLASS: Record<ScreenTier, string> = {
-  "MUST INTERVIEW": "tier-1", "STRONG SHORTLIST": "tier-2", "GOOD BACKUP": "tier-3", MAYBE: "tier-4", REJECT: "tier-5",
-};
-const FIXED_LINE = "A verdict means open and read. It never rejects anyone.";
+const FIXED_LINE = "Guidance only. It never rejects anyone and never blocks Save.";
+const BASIS = "AI score of the CV against the job title, description, must-have skills and locations. Green signals are not scored.";
 
 export class ScreenView {
-  readonly el = h("section", { class: "screen", "aria-label": "Screening", hidden: true });
+  readonly el = h("section", { class: "screen", "aria-label": "Quick screen", hidden: true });
   /** This page's verdicts, by role id. Saved with the page's draft. */
   verdicts: Record<string, StoredVerdict> = {};
   private state: State = { kind: "idle" };
   private request: { ctrl: AbortController; key: string; roleId: string } | null = null;
   private tick = 0;
-  private remarksMsg: { text: string; bad?: boolean; screeningId: string } | null = null;
+  private remarksMsg: { text: string; bad?: boolean } | null = null;
+  private questionsOpen = false;
   private offRoles: (() => void) | null = null;
   private lastRoleId: string | null = null;
 
@@ -70,7 +67,7 @@ export class ScreenView {
   /** The form now belongs to another page: its own verdicts, nothing in flight from the last one. */
   pageChanged(verdicts: Record<string, StoredVerdict> | undefined): void {
     this.cancel();
-    this.verdicts = { ...(verdicts ?? {}) };
+    this.verdicts = readStored(verdicts);
     this.state = { kind: "idle" };
     this.remarksMsg = null;
     this.render();
@@ -101,13 +98,6 @@ export class ScreenView {
     return id ? this.verdicts[id] ?? null : null;
   }
 
-  /** The verdict on screen for this page and the chosen role, for Copilot's "This profile". */
-  shownScreening(): { screeningId: string; label: string } | null {
-    if (!this.host.pageKey() || this.state.kind === "loading") return null;
-    const s = this.current();
-    return s ? { screeningId: s.verdict.screeningId, label: `${s.role.jobCode || s.role.title}: ${s.verdict.tier}` } : null;
-  }
-
   // ---- screening --------------------------------------------------------------------------
 
   async screen(): Promise<void> {
@@ -115,17 +105,14 @@ export class ScreenView {
     const key = this.host.pageKey();
     if (!role || !key || this.state.kind === "loading") return;
     const values = this.host.values();
-    const pageText = this.host.pageText();
     const pdf = this.host.pdf();
-    if (screenBlocker({ roleChosen: true, values, pageText, hasPdf: !!pdf })) return this.render();
+    if (!pdf || screenBlocker({ roleChosen: true, hasPdf: true, readingCv: this.host.readingCv() })) return this.render();
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      this.state = { kind: "error", message: "You are offline. Screening needs a connection.", retry: true, roleId: role.id };
+      this.state = { kind: "error", message: "You are offline. Quick screen needs a connection.", retry: true, roleId: role.id };
       return this.render();
     }
-    const body = buildScreenBody({
-      jobRoleId: role.id, platform: this.host.platform(), profileUrl: this.host.profileUrl(), values, pageText, pdf, maxBytes: BODY_MAX_BYTES,
-    });
-    const inputs = screenInputs(values, pageText, pdf);
+    const body = buildScreenBody({ jobRoleId: role.id, values, pdf });
+    const inputs = screenInputs(values, pdf);
     this.cancel();
     const req = (this.request = { ctrl: new AbortController(), key, roleId: role.id });
     this.state = { kind: "loading" };
@@ -140,6 +127,10 @@ export class ScreenView {
 
     if (!res.ok) {
       if (res.unpaired) return this.host.onUnpaired(res.message);
+      if (endpointMissing(res)) {
+        this.state = { kind: "error", message: "Quick screen is not available on Uhire yet.", retry: false, roleId: req.roleId };
+        return this.render();
+      }
       if (res.status === 404) {
         this.state = { kind: "error", message: "That role is no longer open to you. Pick another role.", retry: false, roleId: null };
         this.roles?.roleGone(req.roleId);
@@ -156,10 +147,10 @@ export class ScreenView {
     }
     const verdict = parseVerdict(res.data);
     if (!verdict) {
-      this.state = { kind: "error", message: "Uhire sent a verdict the panel cannot read. Try again.", retry: true, roleId: req.roleId };
+      this.state = { kind: "error", message: "Uhire sent a result the panel cannot read. Try again.", retry: true, roleId: req.roleId };
       return this.render();
     }
-    this.verdicts[req.roleId] = { verdict: { ...verdict, jobRoleId: verdict.jobRoleId || req.roleId }, role: { ...role }, inputs };
+    this.verdicts[req.roleId] = { verdict, role: { ...role }, inputs };
     this.state = { kind: "idle" };
     this.host.saveDraft();
     this.render();
@@ -180,10 +171,10 @@ export class ScreenView {
   private addToRemarks(s: StoredVerdict): void {
     const max = FIELD_BY_KEY.get("remarks")?.maxLen ?? 2000;
     const res = addToRemarks(String(this.host.values().remarks ?? ""), remarksLine(s.role, s.verdict), max);
-    if ("refused" in res) this.remarksMsg = { text: res.refused, bad: true, screeningId: s.verdict.screeningId };
+    if ("refused" in res) this.remarksMsg = { text: res.refused, bad: true };
     else {
       this.host.setRemarks(res.remarks);
-      this.remarksMsg = { text: "Added to Remarks.", screeningId: s.verdict.screeningId };
+      this.remarksMsg = { text: "Added to Remarks." };
     }
     this.render();
   }
@@ -197,21 +188,20 @@ export class ScreenView {
     if (this.el.hidden) return clear(this.el);
     const role = roles!.chosen;
     const values = this.host.values();
-    const pageText = this.host.pageText();
     const pdf = this.host.pdf();
-    const blocker = screenBlocker({ roleChosen: !!role, values, pageText, hasPdf: !!pdf });
+    const blocker = screenBlocker({ roleChosen: !!role, hasPdf: !!pdf, readingCv: this.host.readingCv() });
     const stored = this.current();
-    const changed = !!stored && stored.inputs !== screenInputs(values, pageText, pdf);
+    const changed = !!stored && stored.inputs !== screenInputs(values, pdf);
     const st = this.state;
 
-    const head = h("div", { class: "screen-head" }, h("h2", {}, "Screening"),
+    const head = h("div", { class: "screen-head" }, h("h2", {}, "Quick screen"),
       role ? h("span", { class: "muted" }, role.jobCode || role.title) : null);
     const parts: (HTMLElement | null)[] = [head];
 
     if (st.kind === "loading") {
       parts.push(h("div", { class: "screen-loading", role: "status", "aria-live": "polite" },
         h("div", { class: "skel w60" }), h("div", { class: "skel w90" }), h("div", { class: "skel w75" }),
-        h("span", { class: "muted" }, "Screening…")));
+        h("span", { class: "muted" }, "Screening the CV…")));
     } else if (stored) {
       parts.push(this.card(stored, changed, blocker));
     }
@@ -226,41 +216,44 @@ export class ScreenView {
     }
 
     if (st.kind !== "loading" && !stored) {
-      if (!role) {
-        parts.push(h("div", { class: "screen-hint" }, "Pick a role to screen this profile against. ",
-          h("button", { type: "button", class: "btn link", onclick: () => roles!.openPicker() }, "Choose role")));
-      } else {
-        const waiting = st.kind === "wait";
-        parts.push(h("button", { type: "button", class: "btn secondary small screen-btn", disabled: !!blocker || waiting, onclick: () => void this.screen() }, "Screen for this role"));
-        if (blocker) parts.push(h("div", { class: "screen-hint muted" }, blocker));
-      }
+      const waiting = st.kind === "wait";
+      parts.push(h("button", { type: "button", class: "btn secondary small screen-btn", disabled: !!blocker || waiting, onclick: () => void this.screen() }, "Quick screen"));
+      if (blocker) parts.push(h("div", { class: "screen-hint muted" }, blocker, " ",
+        role ? null : h("button", { type: "button", class: "btn link", onclick: () => roles!.openPicker() }, "Choose role")));
     }
     fill(this.el, ...parts);
   }
 
   private card(s: StoredVerdict, changed: boolean, blocker: string | null): HTMLElement {
     const v = s.verdict;
-    const msg = this.remarksMsg?.screeningId === v.screeningId ? this.remarksMsg : null;
+    const msg = this.remarksMsg;
     const waiting = this.state.kind === "wait";
     return h("div", { class: "verdict" },
       h("div", { class: "verdict-top" },
-        h("span", { class: `tier ${TIER_CLASS[v.tier]}` }, v.tier),
-        h("span", { class: "muted" }, `for ${s.role.jobCode || s.role.title}`)),
-      h("div", { class: "score", role: "img", "aria-label": `JD match ${v.matchScore} out of ${SCREEN_SCORE_MAX}` },
-        h("span", { class: "score-label" }, `JD match ${v.matchScore} / ${SCREEN_SCORE_MAX}`),
+        h("span", { class: "score-num" }, `${v.matchScore} / ${SCREEN_SCORE_MAX}`),
+        h("strong", { class: "score-label" }, scoreLabel(v.matchScore))),
+      h("div", { class: "score", role: "img", "aria-label": `Match ${v.matchScore} out of ${SCREEN_SCORE_MAX}` },
         h("span", { class: "score-bar" }, h("span", { class: "score-fill", style: `width:${v.matchScore}%` }))),
       list(null, v.summary),
       list("Strengths", v.strengths),
       list("Gaps", v.gaps),
-      list("Missing must-haves", v.mustHaveMissing),
-      h("div", { class: "muted basis" }, basisLine(v)),
+      this.questions(v.questions),
+      h("div", { class: "muted basis" }, BASIS),
       h("div", { class: "fixed-line" }, FIXED_LINE),
       h("div", { class: "verdict-actions" },
-        h("button", { type: "button", class: "btn secondary small add-verdict", onclick: () => this.addToRemarks(s) }, "Add verdict to remarks"),
-        changed ? h("button", { type: "button", class: "btn secondary small screen-again", disabled: !!blocker || waiting, onclick: () => void this.screen() }, "Screen again") : null,
-        h("button", { type: "button", class: "btn link", onclick: () => this.roles?.openPicker() }, "Screen for another role")),
-      changed ? h("div", { class: "muted" }, "The form or CV changed since this verdict.") : null,
+        h("button", { type: "button", class: "btn secondary small add-verdict", onclick: () => this.addToRemarks(s) }, "Add to remarks"),
+        changed ? h("button", { type: "button", class: "btn secondary small screen-again", disabled: !!blocker || waiting, onclick: () => void this.screen() }, "Screen again") : null),
+      changed ? h("div", { class: "muted" }, blocker ?? "The form or CV changed since this result.") : null,
       msg ? h("div", { class: msg.bad ? "error" : "ok", role: "status" }, msg.text) : null);
+  }
+
+  /** Questions for the screening call, each with what a good answer sounds like. */
+  private questions(items: CallQuestion[]): HTMLElement | null {
+    if (!items.length) return null;
+    const box = h("details", { class: "call-qs", open: this.questionsOpen, ontoggle: () => { this.questionsOpen = box.open; } },
+      h("summary", {}, `Call questions (${items.length})`),
+      h("ol", {}, ...items.map((q) => h("li", {}, q.question, q.idealAnswer ? h("div", { class: "muted" }, q.idealAnswer) : null))));
+    return box;
   }
 }
 

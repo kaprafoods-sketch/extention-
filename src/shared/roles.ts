@@ -20,8 +20,8 @@ export interface JobRole extends Omit<JobRoleSummary, "today"> {
   greenSignals: string[];
   /** null when the role has no Naukri search string yet. */
   naukriSearchString: string | null;
+  /** Plain text, with its line breaks. */
   description: string;
-  benchmark: { available: boolean; count: number };
 }
 
 /** What the panel keeps in chrome.storage.local about the chosen role. */
@@ -64,8 +64,6 @@ export function parseRole(data: unknown): JobRole | null {
   if (!base) return null;
   const o = data as Record<string, unknown>;
   const search = str(o.naukriSearchString);
-  const b = o.benchmark && typeof o.benchmark === "object" ? (o.benchmark as Record<string, unknown>) : {};
-  const count = Number(b.count);
   const { today: _today, ...rest } = base;
   return {
     ...rest,
@@ -73,7 +71,6 @@ export function parseRole(data: unknown): JobRole | null {
     greenSignals: strList(o.greenSignals),
     naukriSearchString: search || null,
     description: str(o.description),
-    benchmark: { available: b.available === true, count: Number.isInteger(count) && count > 0 ? count : 0 },
   };
 }
 
@@ -89,11 +86,12 @@ export function parseChosen(v: unknown): ChosenRole | null {
 }
 
 /**
- * True when the server does not have the v2 endpoints yet: a 404 with no JSON envelope. A 404
- * inside the envelope is the v2 server answering ("Job role not found").
+ * True when the server does not have this endpoint yet. Uhire's server answers an unknown address
+ * with a 404 in its usual envelope ("Endpoint 'GET /api/v1/ext/job-roles' not found"); a gateway
+ * answers without one. "Job role not found" is the endpoint itself answering, so it is not this.
  */
-export function isOlderBackend(res: { ok: boolean; status: number; noEnvelope?: boolean }): boolean {
-  return !res.ok && res.status === 404 && res.noEnvelope === true;
+export function endpointMissing(res: { ok: boolean; status: number; message?: string; noEnvelope?: boolean }): boolean {
+  return !res.ok && res.status === 404 && (res.noEnvelope === true || /^Endpoint '.*' not found$/.test(res.message ?? ""));
 }
 
 /** "Credit Risk Analyst · EXL · PO-7F3K2M" without empty parts. */

@@ -20,7 +20,7 @@ export type FramesRead =
       cvText: string | null;
       /**
        * The candidate's own text on the page (their block, then the attached CV text), capped at
-       * SCREEN_TEXT_MAX. Kept in the panel's memory for screening, never stored.
+       * SCREEN_TEXT_MAX. Not used by the panel today, never stored.
        */
       profileText: string;
     }

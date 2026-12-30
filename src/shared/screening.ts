@@ -1,42 +1,34 @@
 /**
- * Screening a candidate against a job role (API v2: POST /ext/screen). Pure logic: the panel
- * builds the request here and reads the verdict here, so both are tested without a browser.
+ * Quick screen: the attached CV against a job role (POST /ext/screen). The server runs the same AI
+ * screening the portal runs on an application, and saves nothing. Pure logic: the panel builds the
+ * request here and reads the result here, so both are tested without a browser.
  *
- * Personal details never go to screening: `profile` holds only SCREEN_PROFILE_KEYS, and the page
- * text has the candidate's name, email, phone numbers, date of birth, gender and PAN blanked out.
- * An attached PDF goes as it is (it cannot be redacted reliably in the browser).
+ * `profile` holds only SCREEN_PROFILE_KEYS, so the form's personal details are not in it. The CV
+ * itself goes as it is, like in the portal.
  */
 import {
-  FIELD_BY_KEY, SCREEN_FILENAME_MAX, SCREEN_PROFILE_KEYS, SCREEN_PROFILE_URL_MAX, SCREEN_SCORE_MAX, SCREEN_TEXT_MAX,
-  SCREEN_TIERS, type FormValues, type Platform, type ScreenTier,
+  FIELD_BY_KEY, SCORE_BANDS, SCREEN_FILENAME_MAX, SCREEN_PROFILE_KEYS, SCREEN_SCORE_MAX, type FormValues,
 } from "./fields";
 import { checkField, computedCtc, isVisible, type Captured } from "./validate";
 
 export interface ScreenBody {
   jobRoleId: string;
-  platform: Platform;
-  profileUrl: string;
   profile: Captured;
-  resumeText?: string;
-  resumePdfBase64?: string;
-  resumeFilename?: string;
+  resumePdfBase64: string;
+  resumeFilename: string;
 }
 
+export interface CallQuestion { question: string; idealAnswer: string }
+
 export interface Verdict {
-  screeningId: string;
-  jobRoleId: string;
-  tier: ScreenTier;
   matchScore: number;
   summary: string[];
   strengths: string[];
   gaps: string[];
-  mustHaveMissing: string[];
-  benchmarkUsed: boolean;
-  benchmarkCount: number;
-  screenedAt: string;
+  questions: CallQuestion[];
 }
 
-/** A verdict as the draft keeps it: for one page (the draft) and one role (its key in the map). */
+/** A result as the draft keeps it: for one page (the draft) and one role (its key in the map). */
 export interface StoredVerdict {
   verdict: Verdict;
   role: { id: string; title: string; jobCode: string };
@@ -96,7 +88,7 @@ function dobPatterns(iso: string): RegExp[] {
 }
 
 /**
- * Blanks the candidate's personal details out of text going to screening: their name (each part
+ * Blanks the candidate's personal details out of text going to Copilot: their name (each part
  * of two letters or more, as a whole word), every email address, every phone-like number, their
  * date of birth however it is written, any PAN, and lines labelled with a personal detail
  * (Date of Birth, Gender, PAN, Marital status, Mobile, Email), with the value under the label.
@@ -133,98 +125,83 @@ export function redactPersonal(text: string, values: FormValues): string {
   return out;
 }
 
-/** True when a form value is filled. */
-const filled = (v: unknown) => (Array.isArray(v) ? v.length > 0 : String(v ?? "").trim() !== "");
-
-/** What screening still needs, as a short hint, or null when it can run. */
-export function screenBlocker(opts: { roleChosen: boolean; values: FormValues; pageText: string; hasPdf: boolean }): string | null {
-  if (!opts.roleChosen) return "Pick a role to screen this profile against.";
-  if (filled(opts.values.skills) || opts.pageText.trim() || opts.hasPdf) return null;
-  return "Nothing to screen yet: read the page, attach the CV or add skills.";
+/** What Quick screen still needs, as a short hint, or null when it can run. */
+export function screenBlocker(opts: { roleChosen: boolean; hasPdf: boolean; readingCv: boolean }): string | null {
+  if (!opts.roleChosen) return "Choose a job role first.";
+  if (!opts.hasPdf) return "Attach the CV to use Quick screen.";
+  if (opts.readingCv) return "Reading the CV first…";
+  return null;
 }
 
-/**
- * The request body. The PDF goes when one is attached and the body stays under `maxBytes`;
- * otherwise the page text, with personal details blanked out.
- */
-export function buildScreenBody(opts: {
-  jobRoleId: string; platform: Platform; profileUrl: string; values: FormValues; pageText: string;
-  pdf: { base64: string; name: string } | null; maxBytes: number; now?: Date;
-}): ScreenBody {
-  const body: ScreenBody = {
+/** The request body. The panel's CV size limit keeps it under the server's 10 MB body limit. */
+export function buildScreenBody(opts: { jobRoleId: string; values: FormValues; pdf: { base64: string; name: string }; now?: Date }): ScreenBody {
+  return {
     jobRoleId: opts.jobRoleId,
-    platform: opts.platform,
-    profileUrl: opts.profileUrl.length <= SCREEN_PROFILE_URL_MAX ? opts.profileUrl : "",
     profile: screenProfile(opts.values, opts.now),
+    resumePdfBase64: opts.pdf.base64,
+    resumeFilename: opts.pdf.name.slice(0, SCREEN_FILENAME_MAX),
   };
-  if (opts.pdf) {
-    const withPdf: ScreenBody = { ...body, resumePdfBase64: opts.pdf.base64, resumeFilename: opts.pdf.name.slice(0, SCREEN_FILENAME_MAX) };
-    if (JSON.stringify(withPdf).length <= opts.maxBytes) return withPdf;
-  }
-  const text = redactPersonal(opts.pageText, opts.values).trim().slice(0, SCREEN_TEXT_MAX);
-  return text ? { ...body, resumeText: text } : body;
 }
 
 /**
- * A short fingerprint of what a screening looked at: the profile, the page text and the PDF. When
- * it changes after a verdict, "Screen again" is offered.
+ * A short fingerprint of what a screening looked at: the profile and the PDF. When it changes
+ * after a result, "Screen again" is offered.
  */
-export function screenInputs(values: FormValues, pageText: string, pdf: { base64: string; name: string } | null): string {
-  const s = JSON.stringify([screenProfile(values), pageText, pdf ? [pdf.name, pdf.base64.length, pdf.base64.slice(-64)] : null]);
+export function screenInputs(values: FormValues, pdf: { base64: string; name: string } | null): string {
+  const s = JSON.stringify([screenProfile(values), pdf ? [pdf.name, pdf.base64.length, pdf.base64.slice(-64)] : null]);
   // FNV-1a, 32 bit: enough to notice a change, short enough to keep in the draft.
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return h.toString(36);
 }
 
-// ---- the verdict ----------------------------------------------------------------------------
+// ---- the result -----------------------------------------------------------------------------
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.map(str).filter(Boolean) : []);
 
-/** The verdict from `data`, or null when it is not the agreed shape (no id, unknown tier, no score). */
+/** The result from `data`, or null when it has no score. */
 export function parseVerdict(data: unknown): Verdict | null {
   if (!data || typeof data !== "object") return null;
   const o = data as Record<string, unknown>;
-  const tier = str(o.tier).toUpperCase();
   const score = Number(o.matchScore);
-  if (!str(o.screeningId) || !(SCREEN_TIERS as readonly string[]).includes(tier)) return null;
-  if (o.matchScore === null || o.matchScore === "" || !Number.isFinite(score)) return null;
-  const count = Number(o.benchmarkCount);
+  if (o.matchScore === null || o.matchScore === "" || typeof o.matchScore === "boolean" || !Number.isFinite(score)) return null;
+  const qa = Array.isArray(o.suggestedQA) ? o.suggestedQA : [];
   return {
-    screeningId: str(o.screeningId),
-    jobRoleId: str(o.jobRoleId),
-    tier: tier as ScreenTier,
     matchScore: Math.round(Math.min(SCREEN_SCORE_MAX, Math.max(0, score))),
     summary: list(o.summary),
     strengths: list(o.strengths),
     gaps: list(o.gaps),
-    mustHaveMissing: list(o.mustHaveMissing),
-    benchmarkUsed: o.benchmarkUsed === true,
-    benchmarkCount: Number.isInteger(count) && count > 0 ? count : 0,
-    screenedAt: str(o.screenedAt),
+    questions: qa.map((q: unknown) => {
+      const x = q && typeof q === "object" ? (q as Record<string, unknown>) : {};
+      return { question: str(x.question), idealAnswer: str(x.idealAnswer) };
+    }).filter((q) => q.question),
   };
 }
 
-/** "Based on 5 interviewed profiles" or "Based on the job description only". */
-export function basisLine(v: Verdict): string {
-  if (v.benchmarkUsed && v.benchmarkCount > 0) return `Based on ${v.benchmarkCount} interviewed profile${v.benchmarkCount === 1 ? "" : "s"}`;
-  return "Based on the job description only";
+/** Results kept in a draft, without any an older version of the panel stored in another shape. */
+export function readStored(v: Record<string, StoredVerdict> | undefined): Record<string, StoredVerdict> {
+  return Object.fromEntries(Object.entries(v ?? {}).filter(([, s]) => Array.isArray(s?.verdict?.questions)));
 }
 
-/** "Screened for PO-7F3K2M: STRONG SHORTLIST, 82". The job code, or the title when there is none. */
+/** "Strong match" for 82. */
+export function scoreLabel(score: number): string {
+  return SCORE_BANDS.find((b) => score >= b.min)?.label ?? SCORE_BANDS[SCORE_BANDS.length - 1]!.label;
+}
+
+/** "Quick screen for PO-7F3K2M: 82/100, Strong match". The job code, or the title when there is none. */
 export function remarksLine(role: { title: string; jobCode: string }, v: Verdict): string {
-  return `Screened for ${role.jobCode || role.title}: ${v.tier}, ${v.matchScore}`;
+  return `Quick screen for ${role.jobCode || role.title}: ${v.matchScore}/${SCREEN_SCORE_MAX}, ${scoreLabel(v.matchScore)}`;
 }
 
 /**
- * Remarks with the verdict line added on a line of its own, or why it was not added. Remarks
- * keep their limit: a line that does not fit is not added, and nothing is cut.
+ * Remarks with the result added on a line of its own, or why it was not added. Remarks keep
+ * their limit: a line that does not fit is not added, and nothing is cut.
  */
 export function addToRemarks(remarks: string, line: string, max: number): { remarks: string } | { refused: string } {
   const cur = remarks.replace(/\s+$/, "");
-  if (cur.split("\n").some((l) => l.trim() === line)) return { refused: "This verdict is already in Remarks." };
+  if (cur.split("\n").some((l) => l.trim() === line)) return { refused: "This result is already in Remarks." };
   const next = cur ? `${cur}\n${line}` : line;
-  if (next.length > max) return { refused: `Remarks are full (${max} characters), so the verdict was not added.` };
+  if (next.length > max) return { refused: `Remarks are full (${max} characters), so the result was not added.` };
   return { remarks: next };
 }

@@ -1,17 +1,18 @@
 /**
- * The role bar under the header: which job role the recruiter is working on, a picker to change
- * it, and a card with the role's must-haves and its Naukri search string. Screening and Copilot
- * read the chosen role from here.
+ * The role bar under the header: a dropdown of the job roles assigned to the recruiter, and a card
+ * with the chosen role's must-haves, green signals, Naukri search string and job description.
+ * Quick screen reads the chosen role from here.
  *
  * Nothing here runs on Naukri. The search string is only copied for the recruiter to paste.
  */
 import { api } from "../shared/api";
-import { COPIED_MS, ROLE_SEARCH_DEBOUNCE_MS } from "../shared/config";
-import { chosenOf, isOlderBackend, parseRole, parseRoleList, roleLine, type ChosenRole, type JobRole, type JobRoleSummary } from "../shared/roles";
+import { COPIED_MS } from "../shared/config";
+import { ROLE_LIST_LIMIT } from "../shared/fields";
+import { chosenOf, endpointMissing, parseRole, parseRoleList, roleLine, type ChosenRole, type JobRole, type JobRoleSummary } from "../shared/roles";
 import { clearChosenRole, getChosenRole, setChosenRole } from "../shared/storage";
 import { clear, fill, h } from "./dom";
 
-/** Whether this server has the v2 endpoints. `unknown` until it has answered once. */
+/** Whether this server has the job role endpoints. `unknown` until it has answered once. */
 export type RoleSupport = "unknown" | "yes" | "no";
 
 type Listener = () => void;
@@ -26,37 +27,31 @@ export class RoleBar {
 
   private listeners = new Set<Listener>();
   private disposed = false;
-  private pickerOpen = false;
   private rows: JobRoleSummary[] | null = null;
-  private listMsg: { text: string; bad?: boolean; retry?: boolean } | null = null;
-  private query = "";
-  private searchTimer = 0;
-  private searchCtrl: AbortController | null = null;
+  private listMsg: { text: string; bad?: boolean } | null = null;
+  private listCtrl: AbortController | null = null;
   private detailCtrl: AbortController | null = null;
   private detailMsg: { text: string; retry?: boolean } | null = null;
   private cardOpen = false;
+  private jdOpen = false;
   private copyLabel = "Copy";
   private copyTimer = 0;
-  private search = h("input", {
-    type: "search", class: "role-search", placeholder: "Search title, job code or client",
-    "aria-label": "Search roles", oninput: () => this.onSearchInput(),
-    onkeydown: (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); this.closePicker(); } },
-  });
 
-  private headBox = h("div", { class: "role-head" });
-  private listBox = h("div", { class: "role-results" });
-  private pickerBox = h("div", { class: "role-picker", hidden: true },
-    h("div", { class: "role-search-row" }, this.search,
-      h("button", { type: "button", class: "btn link", onclick: () => this.closePicker() }, "Cancel")),
-    this.listBox);
+  private select = h("select", { class: "role-select", id: "role-select", onchange: () => void this.choose(this.select.value) });
+  private msgBox = h("div", { class: "role-msg", role: "status", hidden: true });
   private cardBox = h("div", { class: "role-card-box" });
 
   constructor(private token: string, private onUnpaired: (message: string) => void) {
-    // Built once: re-rendering never moves the search box, so typing keeps its focus.
-    this.el.append(this.headBox, this.pickerBox, this.cardBox);
+    // Built once: a redraw never replaces the dropdown itself, so it keeps its focus.
+    const label = h("label", { class: "role-label muted" }, "Job role");
+    label.htmlFor = this.select.id;
+    this.el.append(
+      h("div", { class: "role-head" }, label, this.select,
+        h("button", { type: "button", class: "btn link role-refresh", title: "Load your assigned roles again", onclick: () => void this.refresh() }, "Refresh")),
+      this.msgBox, this.cardBox);
   }
 
-  /** Called when the chosen role, its details or the server's v2 support change. Returns an unsubscribe. */
+  /** Called when the chosen role, its details or the server's support change. Returns an unsubscribe. */
   subscribe(fn: Listener): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
@@ -69,45 +64,32 @@ export class RoleBar {
   async start(): Promise<void> {
     this.chosen = await getChosenRole();
     if (this.disposed) return;
-    this.render();
-    if (this.chosen) await this.loadDetail(this.chosen.id);
-    else await this.fetchList("", true);
+    await this.refresh();
   }
 
   dispose(): void {
     this.disposed = true;
-    clearTimeout(this.searchTimer);
     clearTimeout(this.copyTimer);
-    this.searchCtrl?.abort();
+    this.listCtrl?.abort();
     this.detailCtrl?.abort();
     this.listeners.clear();
     this.el.remove();
   }
 
-  /** "Screen for another role" and Copilot's "Pick a role" open the picker. */
+  /** "Choose role" elsewhere in the panel brings the recruiter to the dropdown. */
   openPicker(): void {
     if (this.support === "no") return;
-    this.pickerOpen = true;
-    this.query = "";
-    this.search.value = "";
-    this.render();
-    this.search.focus();
-    void this.fetchList("", false);
-  }
-
-  private closePicker(): void {
-    this.pickerOpen = false;
-    clearTimeout(this.searchTimer);
-    this.searchCtrl?.abort();
-    this.render();
+    this.select.focus();
+    // Needs a recent click, which there is; where Chrome refuses, the focus is enough.
+    try { this.select.showPicker(); } catch { /* focus only */ }
   }
 
   // ---- the server -------------------------------------------------------------------------
 
-  /** A server without v2: every v2 control goes, capture works as in v1. */
-  private olderBackend(): void {
+  /** A server without job roles: the role bar and Quick screen go, capture works on its own. */
+  private unsupported(): void {
     this.support = "no";
-    this.pickerOpen = false;
+    this.detailCtrl?.abort();
     this.render();
     this.emit();
   }
@@ -118,44 +100,45 @@ export class RoleBar {
     this.emit();
   }
 
-  /** `probe`: the first call of the panel, to learn whether the server has v2. */
-  private async fetchList(q: string, probe: boolean): Promise<void> {
-    this.searchCtrl?.abort();
-    const ctrl = (this.searchCtrl = new AbortController());
-    if (!probe) { this.listMsg = { text: "Loading roles…" }; this.render(); }
-    const res = await api.listJobRoles(this.token, q, ctrl.signal);
+  private async refresh(): Promise<void> {
+    await Promise.all([this.loadList(), this.chosen ? this.loadDetail(this.chosen.id) : null]);
+  }
+
+  private async loadList(): Promise<void> {
+    this.listCtrl?.abort();
+    const ctrl = (this.listCtrl = new AbortController());
+    this.listMsg = { text: "Loading roles…" };
+    this.render();
+    const res = await api.listJobRoles(this.token, ctrl.signal);
     if (this.disposed || ctrl.signal.aborted) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
-      if (isOlderBackend(res)) return this.olderBackend();
-      // Unreachable on the first call: the bar still shows, so the recruiter can try again.
-      this.listMsg = { text: res.message, bad: true, retry: true };
+      if (endpointMissing(res)) return this.unsupported();
+      // Unreachable on the first call: the bar still shows, so the recruiter can refresh.
+      this.listMsg = { text: res.message, bad: true };
       return this.render();
     }
     this.supported();
     this.rows = parseRoleList(res.data);
-    this.listMsg = this.rows.length ? null
-      : { text: q.trim() ? `No roles match "${q.trim()}".` : "No roles assigned to you yet." };
+    this.listMsg = !this.rows.length ? { text: "No roles assigned to you yet." }
+      : this.rows.length >= ROLE_LIST_LIMIT ? { text: `Showing your first ${ROLE_LIST_LIMIT} roles.` } : null;
     this.render();
   }
 
-  private onSearchInput(): void {
-    this.query = this.search.value;
-    clearTimeout(this.searchTimer);
-    // A newer search makes the older one useless: it is cancelled now, not when the timer fires.
-    this.searchCtrl?.abort();
-    this.searchTimer = window.setTimeout(() => void this.fetchList(this.query, false), ROLE_SEARCH_DEBOUNCE_MS);
-  }
-
-  private async choose(row: JobRoleSummary): Promise<void> {
-    this.chosen = chosenOf(row);
+  private async choose(id: string): Promise<void> {
+    if (id === (this.chosen?.id ?? "")) return;
+    const row = this.rows?.find((r) => r.id === id);
+    this.detailCtrl?.abort();
     this.role = null;
-    this.pickerOpen = false;
-    this.cardOpen = true;
-    await setChosenRole(this.chosen);
+    this.detailMsg = null;
+    this.chosen = row ? chosenOf(row) : null;
+    this.cardOpen = !!row;
+    this.jdOpen = false;
     this.render();
     this.emit();
-    await this.loadDetail(row.id);
+    if (!row) return clearChosenRole();
+    await setChosenRole(chosenOf(row));
+    if (!this.disposed && this.chosen?.id === id) await this.loadDetail(id);
   }
 
   private async loadDetail(id: string): Promise<void> {
@@ -168,9 +151,8 @@ export class RoleBar {
     if (this.disposed || ctrl.signal.aborted || this.chosen?.id !== id) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
-      if (isOlderBackend(res)) return this.olderBackend();
+      if (endpointMissing(res)) return this.unsupported();
       if (res.status === 404) return this.forget();
-      this.supported();
       this.detailMsg = { text: res.message, retry: true };
       return this.render();
     }
@@ -186,18 +168,21 @@ export class RoleBar {
     this.emit();
   }
 
-  /** The role is gone or no longer assigned: cleared without fuss, the bar asks for a role. */
+  /** The role is closed or no longer assigned: cleared, and gone from the dropdown. */
   private async forget(): Promise<void> {
+    const gone = this.chosen;
     this.chosen = null;
     this.role = null;
     this.detailMsg = null;
-    await clearChosenRole();
+    this.rows = this.rows?.filter((r) => r.id !== gone?.id) ?? null;
+    this.listMsg = { text: `${gone?.title ?? "That role"} is closed or no longer assigned to you.` };
     this.supported();
     this.render();
     this.emit();
+    await clearChosenRole();
   }
 
-  /** Called by screening and Copilot when the server answers 404 for the chosen role. */
+  /** Called by Quick screen and Copilot when the server answers 404 for the chosen role. */
   roleGone(id: string): void {
     if (this.chosen?.id === id) void this.forget();
   }
@@ -207,47 +192,37 @@ export class RoleBar {
   private render(): void {
     if (this.disposed) return;
     // Hidden until the server has shown it has roles, so an older server never flashes the bar.
-    // If the server cannot be reached, the bar shows with the error and Try again.
+    // If the server cannot be reached, the bar shows with the error and Refresh.
     const failed = !!this.listMsg?.bad || !!this.detailMsg?.retry;
     this.el.hidden = this.support === "no" || (this.support === "unknown" && !failed);
     if (this.el.hidden) return;
-    this.renderHead();
-    this.pickerBox.hidden = !this.pickerOpen;
-    if (this.pickerOpen) this.renderList();
-    if (!this.pickerOpen && this.chosen) fill(this.cardBox, this.card());
+    this.renderSelect();
+    this.msgBox.hidden = !this.listMsg;
+    this.msgBox.className = `role-msg ${this.listMsg?.bad ? "error" : "muted"}`;
+    this.msgBox.textContent = this.listMsg?.text ?? "";
+    if (this.chosen) fill(this.cardBox, this.card());
     else clear(this.cardBox);
   }
 
-  private renderHead(): void {
-    const c = this.chosen;
-    if (!c) {
-      return fill(this.headBox,
-        h("span", { class: "role-none" }, "Pick a role"),
-        this.pickerOpen ? null : h("button", { type: "button", class: "btn secondary small", onclick: () => this.openPicker() }, "Choose role"));
-    }
-    fill(this.headBox,
-      h("span", { class: "role-label muted" }, "Role"),
-      h("span", { class: "role-title", title: roleLine(this.role ?? c) },
-        c.title, c.jobCode ? h("span", { class: "role-code" }, c.jobCode) : null),
-      this.pickerOpen ? null : h("button", { type: "button", class: "btn link", onclick: () => this.openPicker() }, "Change"));
-  }
-
-  private renderList(): void {
-    const list = this.rows && this.rows.length && !this.listMsg
-      ? h("ul", { class: "role-list" }, ...this.rows.map((r) => h("li", {},
-        h("button", { type: "button", class: `role-row${this.chosen?.id === r.id ? " current" : ""}`, onclick: () => void this.choose(r) },
-          h("span", { class: "rr-title" }, r.title, r.today ? h("span", { class: "tag-today" }, "Today") : null),
-          h("span", { class: "rr-meta muted" }, [r.clientName, r.jobCode].filter(Boolean).join(" · "))))))
-      : null;
-    const msg = this.listMsg ? h("div", { class: this.listMsg.bad ? "error" : "muted", role: "status" }, this.listMsg.text, " ",
-      this.listMsg.retry ? h("button", { type: "button", class: "btn link", onclick: () => void this.fetchList(this.query, false) }, "Try again") : null) : null;
-    fill(this.listBox, msg, list);
+  private renderSelect(): void {
+    const option = (r: { id: string; title: string; clientName?: string; jobCode: string }) => h("option", { value: r.id }, roleLine(r));
+    const group = (label: string, rows: JobRoleSummary[]) => (rows.length ? h("optgroup", { label }, ...rows.map(option)) : null);
+    const rows = this.rows ?? [];
+    const today = rows.filter((r) => r.today);
+    const other = rows.filter((r) => !r.today);
+    fill(this.select,
+      h("option", { value: "" }, "Choose a role"),
+      // The stored role shows while the list loads, or when the list does not reach it.
+      this.chosen && !rows.some((r) => r.id === this.chosen!.id) ? option(this.chosen) : null,
+      ...(today.length ? [group("Today", today), group("Other assigned roles", other)] : other.map(option)));
+    this.select.value = this.chosen?.id ?? "";
+    this.select.title = this.chosen ? roleLine(this.role ?? this.chosen) : "";
   }
 
   private card(): HTMLElement {
     const r = this.role;
     const details = h("details", { class: "role-card", open: this.cardOpen, ontoggle: () => { this.cardOpen = details.open; } });
-    details.append(h("summary", {}, r ? "Role details and search string" : "Role details"));
+    details.append(h("summary", {}, "Skills, search string and job description"));
     if (!r) {
       if (this.detailMsg) details.append(h("div", { class: this.detailMsg.retry ? "error" : "muted", role: "status" }, this.detailMsg.text, " ",
         this.detailMsg.retry && this.chosen ? h("button", { type: "button", class: "btn link", onclick: () => void this.loadDetail(this.chosen!.id) }, "Try again") : null));
@@ -255,13 +230,20 @@ export class RoleBar {
     }
     const facts = [r.clientName, r.bandLevel, r.locations.join(", ")].filter(Boolean).join(" · ");
     if (facts) details.append(h("div", { class: "role-facts muted" }, facts));
-    for (const c of [chips("Must-have skills", r.mustHaveSkills, "chip must"), chips("Green signals", r.greenSignals, "chip green")]) if (c) details.append(c);
-    details.append(h("div", { class: "role-search-string" },
-      h("div", { class: "rs-head" }, h("strong", {}, "Naukri search string"),
-        r.naukriSearchString ? this.copyButton(r.naukriSearchString) : null),
-      r.naukriSearchString
-        ? h("pre", { class: "rs-box", tabindex: "0" }, r.naukriSearchString)
-        : h("div", { class: "muted" }, "No search string on this role yet.")));
+    details.append(
+      chips("Must-have skills", r.mustHaveSkills, "chip must", "No must-have skills on this role yet."),
+      chips("Green signals (right fit)", r.greenSignals, "chip green", "No green signals on this role yet."),
+      h("div", { class: "role-search-string" },
+        h("div", { class: "rs-head" }, h("strong", {}, "Naukri search string"),
+          r.naukriSearchString ? this.copyButton(r.naukriSearchString) : null),
+        r.naukriSearchString
+          ? h("pre", { class: "rs-box", tabindex: "0" }, r.naukriSearchString)
+          : h("div", { class: "muted" }, "No search string on this role yet.")));
+    if (r.description) {
+      const jd = h("details", { class: "role-desc", open: this.jdOpen, ontoggle: () => { this.jdOpen = jd.open; } },
+        h("summary", {}, "Job description"), h("div", { class: "jd-box", tabindex: "0" }, r.description));
+      details.append(jd);
+    }
     return details;
   }
 
@@ -278,8 +260,7 @@ export class RoleBar {
   }
 }
 
-function chips(title: string, items: string[], cls: string): HTMLElement | null {
-  if (!items.length) return null;
+function chips(title: string, items: string[], cls: string, none: string): HTMLElement {
   return h("div", { class: "role-chips" }, h("div", { class: "rc-title" }, title),
-    h("div", { class: "chips" }, ...items.map((i) => h("span", { class: cls }, i))));
+    items.length ? h("div", { class: "chips" }, ...items.map((i) => h("span", { class: cls }, i))) : h("div", { class: "muted" }, none));
 }

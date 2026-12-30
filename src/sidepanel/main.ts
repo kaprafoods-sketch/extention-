@@ -1,4 +1,5 @@
 import { api, type PairedUser } from "../shared/api";
+import { COPILOT_ENABLED } from "../shared/config";
 import { clearAuth, getAuth, getTodayLog, setAuth, type Auth } from "../shared/storage";
 import { todayOnly } from "../shared/review";
 import { CaptureView } from "./capture";
@@ -19,10 +20,11 @@ let tab: "capture" | "copilot" = "capture";
 
 /**
  * Capture and Copilot. Switching only hides one and shows the other, so the form, its draft and
- * anything typed stay exactly as they were. On a server without v2 there is no Copilot tab.
+ * anything typed stay exactly as they were. There are no tabs while Copilot is off (config.ts) or
+ * on a server without job roles.
  */
 function showTab(next: "capture" | "copilot"): void {
-  tab = roles?.support === "yes" ? next : "capture";
+  tab = COPILOT_ENABLED && roles?.support === "yes" ? next : "capture";
   main.hidden = tab !== "capture";
   copilotSlot.hidden = tab !== "copilot";
   renderTabs();
@@ -30,7 +32,7 @@ function showTab(next: "capture" | "copilot"): void {
 }
 
 function renderTabs(): void {
-  tabs.hidden = !roles || roles.support !== "yes";
+  tabs.hidden = !COPILOT_ENABLED || !roles || roles.support !== "yes";
   if (tabs.hidden) {
     if (tab !== "capture") showTab("capture");
     return tabs.replaceChildren();
@@ -87,13 +89,16 @@ async function showCapture(auth: Auth, offline = false): Promise<void> {
   void bar.start();
   const capture = (view = new CaptureView(main, auth.token, (message) => void unpair(message),
     () => { if (shown) void showHeader(shown.user, shown.offline); }, bar));
-  copilot = new CopilotView({
-    token: auth.token,
-    onUnpaired: (message) => void unpair(message),
-    screening: () => capture.shownScreening(),
-    values: () => capture.formValues(),
-  }, bar);
-  copilotSlot.replaceChildren(copilot.el);
+  if (COPILOT_ENABLED) {
+    copilot = new CopilotView({
+      token: auth.token,
+      onUnpaired: (message) => void unpair(message),
+      // Quick screen saves nothing on the server, so there is no screening for Copilot to refer to.
+      screening: () => null,
+      values: () => capture.formValues(),
+    }, bar);
+    copilotSlot.replaceChildren(copilot.el);
+  }
   showTab("capture");
   await capture.start();
 }

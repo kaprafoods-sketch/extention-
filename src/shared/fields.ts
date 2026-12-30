@@ -151,13 +151,17 @@ export const SCREEN_TEXT_MAX = 30000;
 
 // ---- v2: job roles, screening, Copilot (API contract, section 2) ----------------------------
 
-/** GET /ext/job-roles: rows asked for (the server's default) and the most it gives. */
-export const ROLE_LIST_LIMIT = 30;
-export const ROLE_LIST_LIMIT_MAX = 50;
+/** GET /ext/job-roles: how many of the recruiter's roles the dropdown asks for (the most the server gives). */
+export const ROLE_LIST_LIMIT = 100;
 
-/** POST /ext/screen: the verdict tiers, best first. */
-export const SCREEN_TIERS = ["MUST INTERVIEW", "STRONG SHORTLIST", "GOOD BACKUP", "MAYBE", "REJECT"] as const;
-export type ScreenTier = (typeof SCREEN_TIERS)[number];
+/** What a Quick screen score means. The same bands the portal's AI screening scores by, best first. */
+export const SCORE_BANDS = [
+  { min: 90, label: "Excellent match" },
+  { min: 75, label: "Strong match" },
+  { min: 60, label: "Average match" },
+  { min: 40, label: "Weak match" },
+  { min: 0, label: "Poor match" },
+] as const;
 
 /**
  * The only form fields sent to screening as `profile`, exactly as the contract lists them. Name,
@@ -171,10 +175,9 @@ export const SCREEN_PROFILE_KEYS = [
   "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications",
 ] as const;
 
-/** Form fields that are personal. They are also blanked out of any page text sent to screening. */
+/** Form fields that are personal. They are never in the screening `profile`, and are blanked out of Copilot messages. */
 export const PERSONAL_KEYS = ["firstName", "middleName", "lastName", "email", "primaryMobile", "altMobile", "dob", "gender", "panNumber"] as const;
 
-export const SCREEN_PROFILE_URL_MAX = 500;
 export const SCREEN_FILENAME_MAX = 150;
 export const SCREEN_SCORE_MAX = 100;
 
