@@ -3,7 +3,7 @@ import { afterCvSend, sendCv } from "../src/shared/api";
 import type { PdfFile } from "../src/shared/pdf";
 
 const newPdf = (): PdfFile => ({ name: "cv.pdf", bytes: 4, base64: btoa("%PDF") });
-const ok = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ success: true, message: "", data }) });
+const ok = (data: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify({ success: true, message: "", data }) });
 const LINK = ok({ uploadUrl: "https://storage.example/put", fileId: "f1" });
 const stub = (...replies: unknown[]) => {
   const f = vi.fn();
@@ -40,7 +40,7 @@ describe("sendCv", () => {
 
   it("sends the file itself when any step fails", async () => {
     const inline = { resumePdfBase64: btoa("%PDF") };
-    for (const replies of [[{ ok: false, status: 404, json: async () => ({ success: false }) }], [ok({})], [LINK, { ok: false }], [LINK, new TypeError("CORS")]]) {
+    for (const replies of [[{ ok: false, status: 404, text: async () => JSON.stringify({ success: false }) }], [ok({})], [LINK, { ok: false }], [LINK, new TypeError("CORS")]]) {
       stub(...replies);
       expect(await sendCv("tok", newPdf())).toEqual(inline);
     }

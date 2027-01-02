@@ -164,10 +164,12 @@ export const SCORE_BANDS = [
 ] as const;
 
 /**
- * The only form fields sent to screening as `profile`, exactly as the contract lists them. Name,
- * email, mobile, date of birth, gender and PAN are not here and never go to screening or Copilot.
+ * The only form fields sent to screening as `profile`, exactly as the contract lists them. Last
+ * name, email, mobile, date of birth and PAN are not here and never go to screening or Copilot.
  */
 export const SCREEN_PROFILE_KEYS = [
+  // Only for the HR comment the portal drafts from the result ("She has…").
+  "firstName", "gender", "reasonForChange",
   "currentCompany", "currentDesignation", "employmentType", "totalExperienceMonths", "relevantExperienceMonths",
   "relevantExperience", "industryExperience", "domainExperience", "skills", "clientFacingExposure",
   "teamHandlingExposure", "currentLocation", "preferredLocations", "openToRelocate", "shiftPreference",
@@ -175,7 +177,7 @@ export const SCREEN_PROFILE_KEYS = [
   "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications",
 ] as const;
 
-/** Form fields that are personal. They are never in the screening `profile`, and are blanked out of Copilot messages. */
+/** Form fields that are personal. Only first name and gender are in the screening `profile`. All are blanked out of Copilot messages. */
 export const PERSONAL_KEYS = ["firstName", "middleName", "lastName", "email", "primaryMobile", "altMobile", "dob", "gender", "panNumber"] as const;
 
 export const SCREEN_FILENAME_MAX = 150;

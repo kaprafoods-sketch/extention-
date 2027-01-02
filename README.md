@@ -33,8 +33,8 @@ What works today:
   or clicks anything on Naukri.
 - Quick screen: a button that scores the attached CV against the chosen role, with the same AI
   screening as the portal. It never runs by itself, never changes the form and never blocks Save.
-- CVs upload straight to Uhire storage (`POST /ext/cv-upload-url`, then a PUT) and go to CV reading
-  and Save as an id. If the upload fails, the file goes in the request as before. Quick screen sends the file.
+- CVs upload straight to Uhire storage (`POST /ext/cv-upload-url`, then a PUT) and go to CV reading,
+  Quick screen and Save as one id. If the upload fails, the file goes in the request as before.
 - On a server without the job role endpoints, the role bar and Quick screen stay hidden and capture
   works as before.
 - Copilot is built but switched off (`COPILOT_ENABLED` in `config.ts`): the backend has no endpoints for it.
@@ -148,12 +148,13 @@ replace the personal data the same way, and never commit a real candidate's page
 ## Quick screen
 
 - **Only on a click.** It needs a chosen role and an attached CV, and waits while the CV is being read. Each run is a paid AI call, so nothing screens by itself.
-- **What is sent** (`POST /ext/screen`): the role id, the CV as PDF, and `profile`, built from `SCREEN_PROFILE_KEYS` through the same per field check as a save. The form's name, email, mobile, date of birth, gender and PAN are not in `profile`; **the CV goes as it is**, as in the portal.
+- **What is sent** (`POST /ext/screen`): the role id, the CV as PDF, and `profile`, built from `SCREEN_PROFILE_KEYS` through the same per field check as a save. First name, gender and reason for change are in it for the HR comment the portal drafts; last name, email, mobile, date of birth and PAN are not. **The CV goes as it is**, as in the portal.
 - **What comes back.** The portal's own evaluator (`generateApplicationEvaluation`) gives a score out of 100, a summary, strengths, gaps and call questions with ideal answers. The score's name follows its bands (`SCORE_BANDS`). It reads the title, description, must-have skills and locations; green signals are not scored, and the card says so.
-- **Not the portal's stored score.** The server saves nothing. A later run in the portal can differ a little.
+- **Paid for once.** The server keeps the result for the same CV file and role (90 days) and returns it free, also to another recruiter. The card then says "Screened earlier, 1 Jan, 5:40 PM". It shows in the portal once the candidate is saved with that CV and added to that role, so the same PDF bytes must go to Quick screen and Save.
+- **Late failures.** On a long AI call the status is already 200 when it fails, so `success` in the body decides. The timeout (200 s) covers the whole answer.
 - **One page, one role.** A result is kept in that page's draft under the role id and shows only while both match. A run still going when either changes is cancelled.
-- **Add to remarks** adds one line ("Quick screen for PO-7F3K2M: 82/100, Strong match"), marked typed. **Screen again** appears only once the screened fields or the CV change.
-- **States**: loading; 429 counts down `retryAfter`; 400, 409 and 502 show the server's message with Try again; offline says so; 404 means the role is gone.
+- **Add to remarks** adds one line ("Quick screen for PO-7F3K2M: 82/100, Strong match"), marked typed. **Screen again** appears only once another CV is attached. Form changes do not start a new screening.
+- **States**: loading; 429 counts down `retryAfter`; 400, 409 and 422 show the server's message with Try again; offline says so; 404 means the role is gone.
 
 ## Page reading (Naukri and Resdex)
 

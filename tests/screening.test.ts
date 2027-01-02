@@ -2,14 +2,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/shared/api";
 import { FIELDS, PERSONAL_KEYS, SCREEN_PROFILE_KEYS, emptyValues, type FormValues } from "../src/shared/fields";
 import {
-  addToRemarks, buildScreenBody, parseVerdict, readStored, redactPersonal, remarksLine, scoreLabel, screenBlocker, screenInputs, screenProfile,
+  addToRemarks, buildScreenBody, earlierLabel, parseVerdict, readStored, redactPersonal, remarksLine, scoreLabel, screenBlocker, screenInputs, screenProfile,
 } from "../src/shared/screening";
 import { NOW } from "./fixtures";
 
 const PDF = { base64: "JVBERi0xLjQK", name: "cv.pdf" };
 
 /** The contract's list of profile keys, written out again on purpose: the constant must match it exactly. */
+const CV = { resumePdfBase64: PDF.base64 };
+
 const CONTRACT_PROFILE_KEYS = [
+  "firstName", "gender", "reasonForChange",
   "currentCompany", "currentDesignation", "employmentType", "totalExperienceMonths", "relevantExperienceMonths",
   "relevantExperience", "industryExperience", "domainExperience", "skills", "clientFacingExposure", "teamHandlingExposure",
   "currentLocation", "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC",
@@ -59,6 +62,10 @@ Attached CV:
 ANANYA R. KULKARNI | ananya.alt@example.org | 098765 43210 | DOB 14/03/1997
 Built scorecards in SAS 2019 2021`;
 
+/** First name and gender do go, for the HR comment the portal drafts. Nothing else personal does. */
+const NOT_IN_PROFILE = PERSONAL_KEYS.filter((k) => k !== "firstName" && k !== "gender");
+const PROFILE_SPOTS = [/kulkarni/i, /\brao\b/i, /@/, /9812345678|98765 43210/, /1997/, /ABCDE1234F/i];
+
 const PERSONAL_SPOTS = [
   /ananya/i, /kulkarni/i, /\brao\b/i, /@/, /9812345678|98123 45678|98765 43210|9876543210/, /1997/, /\bfemale\b/i, /ABCDE1234F/i,
 ];
@@ -67,14 +74,14 @@ describe("profile whitelist", () => {
   it("matches the contract exactly", () => {
     expect([...SCREEN_PROFILE_KEYS]).toEqual(CONTRACT_PROFILE_KEYS);
     for (const k of SCREEN_PROFILE_KEYS) expect(FIELDS.some((f) => f.key === k)).toBe(true);
-    for (const k of PERSONAL_KEYS) expect(SCREEN_PROFILE_KEYS as readonly string[]).not.toContain(k);
+    for (const k of NOT_IN_PROFILE) expect(SCREEN_PROFILE_KEYS as readonly string[]).not.toContain(k);
   });
 
   it("sends whitelisted fields only, typed as the capture API takes them", () => {
     const p = screenProfile(fullForm(), NOW);
     expect(Object.keys(p).every((k) => (SCREEN_PROFILE_KEYS as readonly string[]).includes(k))).toBe(true);
     expect(p).toMatchObject({ totalExperienceMonths: 54, skills: ["SQL", "Python", "SAS"], noticePeriodServing: true, currentCTC: 12.5, ugDegree: "BBA" });
-    for (const k of ["linkedInUrl", "remarks", "reasonForChange", "naukriProfileId", "resumeText", "lastWorkingDay"]) expect(p).not.toHaveProperty(k);
+    for (const k of ["linkedInUrl", "remarks", "naukriProfileId", "resumeText", "lastWorkingDay"]) expect(p).not.toHaveProperty(k);
   });
 
   it("leaves out values that would fail a save, and uses fixed plus variable as current CTC", () => {
@@ -87,16 +94,22 @@ describe("profile whitelist", () => {
 });
 
 describe("the request", () => {
-  it("is the role, the profile and the CV, with nothing personal from the form", () => {
-    const b = buildScreenBody({ jobRoleId: "r1", values: fullForm(), pdf: PDF, now: NOW });
+  it("is the role, the profile and the CV, with only first name and gender of the personal details", () => {
+    const b = buildScreenBody({ jobRoleId: "r1", values: fullForm(), cv: CV, filename: PDF.name, now: NOW });
     expect(Object.keys(b).sort()).toEqual(["jobRoleId", "profile", "resumeFilename", "resumePdfBase64"]);
     expect(b).toMatchObject({ jobRoleId: "r1", resumePdfBase64: PDF.base64, resumeFilename: "cv.pdf" });
-    for (const re of PERSONAL_SPOTS) expect(JSON.stringify(b.profile)).not.toMatch(re);
-    for (const k of PERSONAL_KEYS) expect(b.profile).not.toHaveProperty(k);
+    expect(b.profile).toMatchObject({ firstName: "Ananya", gender: "Female", reasonForChange: "Growth" });
+    for (const re of PROFILE_SPOTS) expect(JSON.stringify(b.profile)).not.toMatch(re);
+    for (const k of NOT_IN_PROFILE) expect(b.profile).not.toHaveProperty(k);
+  });
+
+  it("sends the upload's id in place of the file", () => {
+    const b = buildScreenBody({ jobRoleId: "r1", values: emptyValues(), cv: { resumeFileId: "f1" }, filename: "cv.pdf" });
+    expect(b).toEqual({ jobRoleId: "r1", profile: {}, resumeFileId: "f1", resumeFilename: "cv.pdf" });
   });
 
   it("caps the file name", () => {
-    expect(buildScreenBody({ jobRoleId: "r1", values: emptyValues(), pdf: { ...PDF, name: "a".repeat(300) } }).resumeFilename).toHaveLength(150);
+    expect(buildScreenBody({ jobRoleId: "r1", values: emptyValues(), cv: CV, filename: "a".repeat(300) }).resumeFilename).toHaveLength(150);
   });
 });
 
@@ -130,13 +143,10 @@ describe("what Quick screen needs", () => {
     expect(screenBlocker({ roleChosen: true, hasPdf: true, readingCv: false })).toBeNull();
   });
 
-  it("notices when the form or CV changed since the result", () => {
-    const a = screenInputs(fullForm(), PDF);
-    expect(screenInputs(fullForm(), PDF)).toBe(a);
-    expect(screenInputs({ ...fullForm(), skills: ["SQL", "Python"] }, PDF)).not.toBe(a);
-    expect(screenInputs(fullForm(), { ...PDF, name: "other.pdf" })).not.toBe(a);
-    // A personal field is not sent, so changing it does not ask for a new screening.
-    expect(screenInputs({ ...fullForm(), email: "other@example.com" }, PDF)).toBe(a);
+  it("tells another CV from the same one, whatever it is called", () => {
+    const a = screenInputs(PDF);
+    expect(screenInputs({ base64: PDF.base64 })).toBe(a);
+    expect(screenInputs({ base64: "JVBERi0xLjcK" })).not.toBe(a);
   });
 });
 
@@ -161,6 +171,14 @@ describe("the result", () => {
     expect(parseVerdict({ ...DATA, matchScore: 140 })!.matchScore).toBe(100);
     expect(parseVerdict({ ...DATA, matchScore: 81.6 })!.matchScore).toBe(82);
     expect(parseVerdict(null)).toBeNull();
+  });
+
+  it("says when the server already had the result", () => {
+    expect(parseVerdict({ ...DATA, reused: false, screenedAt: "2027-01-01T12:10:00.000Z" })).toEqual(READ);
+    expect(parseVerdict({ ...DATA, reused: true, screenedAt: "2027-01-01T12:10:00.000Z" })!.screenedEarlier).toBe("2027-01-01T12:10:00.000Z");
+    expect(earlierLabel("2027-01-01T12:10:00.000Z", "Asia/Kolkata")).toBe("Screened earlier, 1 Jan, 5:40 PM");
+    expect(earlierLabel("")).toBe("Screened earlier");
+    expect(earlierLabel("nope")).toBe("Screened earlier");
   });
 
   it("names the score by the portal's bands", () => {
@@ -193,12 +211,44 @@ describe("screen API call", () => {
 
   it("posts the body with the token", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: true, data: { matchScore: 82 } }), { status: 200 })));
-    const body = buildScreenBody({ jobRoleId: "r1", values: fullForm(), pdf: PDF, now: NOW });
+    const body = buildScreenBody({ jobRoleId: "r1", values: fullForm(), cv: CV, filename: PDF.name, now: NOW });
     await api.screen("tok", body);
     const [url, init] = vi.mocked(fetch).mock.calls[0]!;
     expect(url).toBe("https://api.uhire.in/api/v1/ext/screen");
     expect(init!.method).toBe("POST");
     expect(JSON.parse(String(init!.body))).toEqual(body);
+  });
+
+  it("a late failure arrives as 200 with success false, after spaces", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(`     ${JSON.stringify({ success: false, message: "The AI could not finish. Try again." })}`, { status: 200 })));
+    expect(await api.screen("t", BODY)).toMatchObject({ ok: false, message: "The AI could not finish. Try again." });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(`     ${JSON.stringify({ success: true, data: { matchScore: 82 } })}`, { status: 200 })));
+    expect(await api.screen("t", BODY)).toMatchObject({ ok: true, data: { matchScore: 82 } });
+  });
+
+  it("waits over 180 seconds, and gives up on an answer that starts but never ends", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (_u: string, init: RequestInit) => new Response(new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode("   "));
+          init.signal!.addEventListener("abort", () => c.error(init.signal!.reason));
+        },
+      }), { status: 200 })));
+      let res: unknown = null;
+      void api.screen("t", BODY).then((r) => { res = r; });
+      await vi.advanceTimersByTimeAsync(185_000);
+      expect(res).toBeNull();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(res).toMatchObject({ ok: false, status: 0, message: expect.stringMatching(/too long/) });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("shows the server's 409 and 422 messages", async () => {
+    for (const status of [409, 422]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, message: `m${status}` }), { status })));
+      expect(await api.screen("t", BODY)).toMatchObject({ ok: false, status, message: `m${status}` });
+    }
   });
 
   it("shows the server's 502 and 400 messages, and the 429 wait", async () => {

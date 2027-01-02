@@ -41,11 +41,11 @@ export interface ParseResult { parsedTextChars?: number; parsed: ParsedCv }
 
 const GENERIC = "Something went wrong, try again";
 const SHORT_TIMEOUT = 30_000;
-const LONG_TIMEOUT = 150_000;   // AI parsing and PDF uploads
+/** AI calls and saves. The server asks for at least 180 seconds. */
+const LONG_TIMEOUT = 200_000;
 const UPLOAD_TIMEOUT = 90_000;
 /** An uploaded CV is used again for a day, then uploaded afresh. */
 const UPLOAD_REUSE_MS = 24 * 60 * 60 * 1000;
-const SCREEN_TIMEOUT = 150_000;
 const COPILOT_TIMEOUT = 90_000;
 
 interface CallOpts { method?: "GET" | "POST" | "DELETE"; token?: string | null; body?: unknown; timeoutMs?: number; signal?: AbortSignal }
@@ -61,7 +61,10 @@ async function call<T>(path: string, opts: CallOpts = {}): Promise<ApiResult<T>>
   const timer = setTimeout(() => ctrl.abort(new DOMException("timeout", "TimeoutError")), opts.timeoutMs ?? SHORT_TIMEOUT);
   opts.signal?.addEventListener("abort", () => ctrl.abort(opts.signal!.reason), { once: true });
 
+  // The timer covers the body too: on a long AI call the server sends the status and then spaces
+  // early, and the answer itself only at the end.
   let res: Response;
+  let text: string;
   try {
     res = await fetch(API_BASE + path, {
       method: opts.method ?? "GET",
@@ -72,6 +75,7 @@ async function call<T>(path: string, opts: CallOpts = {}): Promise<ApiResult<T>>
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: ctrl.signal,
     });
+    text = await res.text();
   } catch (e) {
     if (opts.signal?.aborted) return fail(0, "Cancelled");
     const timedOut = e instanceof DOMException && e.name === "TimeoutError";
@@ -82,25 +86,26 @@ async function call<T>(path: string, opts: CallOpts = {}): Promise<ApiResult<T>>
 
   let env: Record<string, unknown> | null = null;
   try {
-    const json: unknown = await res.json();
+    const json: unknown = JSON.parse(text);
     if (json && typeof json === "object") env = json as Record<string, unknown>;
   } catch { /* not JSON, e.g. a gateway error page */ }
 
   const data = env && typeof env.data === "object" && env.data !== null ? (env.data as Record<string, unknown>) : {};
   const message = env && typeof env.message === "string" ? env.message : "";
 
+  // A late AI failure is a 200 with success false, so the status alone never means success.
   if (env?.success === true && res.ok) return { ok: true, status: res.status, message, data: data as T };
   if (res.status === 413) return fail(413, "This is too large to send. Try a smaller CV file.", {}, !env);
-  // 5xx text is for engineers, except the 502 from CV parsing, screening and Copilot, which is
-  // written for the recruiter. A 429 message is shown as it is.
-  const text = res.status >= 500 && res.status !== 502 ? GENERIC : message || GENERIC;
-  return fail(res.status, text, data, !env);
+  // 5xx text is for engineers, except a 502, which older servers use for an AI failure with a
+  // message for the recruiter. Any other message is shown as it is.
+  const shown = res.status >= 500 && res.status !== 502 ? GENERIC : message || GENERIC;
+  return fail(res.status, shown, data, !env);
 }
 
 export type CvRef = { resumeFileId: string } | { resumePdfBase64: string };
 
 /**
- * How a CV goes to parse-cv and capture: uploaded once straight to storage, then sent as its id.
+ * How a CV goes to parse-cv, screen and capture: uploaded once straight to storage, then sent as its id.
  * Any failure on the way falls back to sending the file in the request, so an upload problem never
  * stops a capture.
  */
@@ -165,11 +170,11 @@ export const api = {
     call<unknown>(`/api/v1/ext/job-roles/${encodeURIComponent(id)}`, { token, signal }),
 
   /**
-   * Quick screen: the attached CV against a role, scored by the portal's own AI screening. Nothing
-   * is saved on the server. Read the answer with parseVerdict. 400 and 502 messages are for the recruiter.
+   * Quick screen: the attached CV against a role, scored by the portal's own AI screening. The
+   * server keeps the result per CV file and role, and returns it again for free. Read with parseVerdict.
    */
   screen: (token: string, body: ScreenBody, signal?: AbortSignal) =>
-    call<unknown>("/api/v1/ext/screen", { method: "POST", token, timeoutMs: SCREEN_TIMEOUT, body, signal }),
+    call<unknown>("/api/v1/ext/screen", { method: "POST", token, timeoutMs: LONG_TIMEOUT, body, signal }),
 
   /** One Copilot message about a role (and a screening, when attached). Read with parseCopilotReply. */
   copilotChat: (token: string, body: CopilotBody, signal?: AbortSignal) =>

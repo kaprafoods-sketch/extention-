@@ -47,12 +47,12 @@ const ROLES = [
 const ROLES_SEARCH = ROLES[0].naukriSearchString;
 const summaryOf = ({ id, jobCode, title, clientName, bandLevel, locations, today }) => ({ id, jobCode, title, clientName, bandLevel, locations, today });
 
-const SCREEN_PROFILE_KEYS = ["currentCompany", "currentDesignation", "employmentType", "totalExperienceMonths", "relevantExperienceMonths",
+const SCREEN_PROFILE_KEYS = ["firstName", "gender", "reasonForChange", "currentCompany", "currentDesignation", "employmentType", "totalExperienceMonths", "relevantExperienceMonths",
   "relevantExperience", "industryExperience", "domainExperience", "skills", "clientFacingExposure", "teamHandlingExposure", "currentLocation",
   "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
   "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, files: {}, fileCount: 0, byFileId: [], storageDown: false, screens: [], screenGone: false, screen429: false, screen502: false, screenDelay: 0 };
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, files: {}, fileCount: 0, byFileId: [], storageDown: false, reused: false, screens: [], screenGone: false, screen429: false, screenFails: false, screenDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
@@ -99,10 +99,15 @@ const server = http.createServer((req, res) => {
     if (url.pathname === "/api/v1/ext/screen") {
       state.screens.push(body);
       if (state.screenGone) return env(res, 404, { message: "Endpoint 'POST /api/v1/ext/screen' not found", data: { path: url.pathname } });
-      if (state.screen502) return env(res, 502, { message: "Screening could not finish. Try again in a minute." });
+      if (state.screenFails) {
+        // As the live server does on a long run: status 200 and spaces first, the failure after.
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.write("   ");
+        return setTimeout(() => res.end(JSON.stringify({ statusCode: 422, success: false, message: "Screening could not finish. Try again in a minute." })), 300);
+      }
       if (state.screen429) return env(res, 429, { message: "You have used this hour's screenings.", data: { retryAfter: 3 } });
       const verdict = { matchScore: 82, summary: ["Four years of credit risk analytics in BFSI."], strengths: ["SAS and SQL scorecards"],
-        gaps: ["No Basel exposure shown"], suggestedQA: [{ question: "Walk me through a scorecard you built.", idealAnswer: "Names the data and the cut-off.", confidence: 0.9 }] };
+        gaps: ["No Basel exposure shown"], suggestedQA: [{ question: "Walk me through a scorecard you built.", idealAnswer: "Names the data and the cut-off.", confidence: 0.9 }], reused: state.reused, screenedAt: "2027-01-01T12:10:00.000Z" };
       return setTimeout(() => env(res, 200, { data: verdict }), state.screenDelay);
     }
     if (url.pathname === "/api/v1/ext/me") return env(res, 200, { data: { fullName: "Priya Verma", email: "priya@uhire.in" } });
@@ -239,6 +244,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".cv .error");
   check("non PDF rejected before upload", (await page.textContent(".cv .error")).includes("not a PDF") && !state.calls.includes("POST /api/v1/ext/parse-cv"));
   const pdf = path.join(os.tmpdir(), "Rahul_Sharma.pdf"); fs.writeFileSync(pdf, Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(40000, "a")]));
+  const pdf2 = path.join(os.tmpdir(), "Rahul_Sharma_2.pdf"); fs.writeFileSync(pdf2, Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(41000, "b")]));
   const word = path.join(os.tmpdir(), "Rahul_Sharma.docx"); fs.writeFileSync(word, Buffer.alloc(3000, "w"));
   await page.setInputFiles('input[type="file"]', word);
   await page.waitForSelector(".cv .error");
@@ -485,6 +491,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".screen:not([hidden])");
   check("Quick screen waits for the CV and says so", await page.locator(".screen-btn").isDisabled() && (await page.textContent(".screen-hint")).includes("Attach the CV"));
   // The CV is the primary source: it replaces page values (listed, with a way back), never typed ones.
+  state.storageDown = false; // Up for this CV, so Quick screen can reuse the upload.
   await page.setInputFiles('input[type="file"]', pdf);
   await page.waitForSelector(".cv > .ok");
   const replacedText = await page.textContent(".conflict-box");
@@ -501,6 +508,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
 
   // The chosen role is Credit Risk Analyst (PO-7F3K2M).
   const remarksBefore = await val("remarks");
+  const uploads = state.fileCount;
   await page.click(".screen-btn");
   await page.waitForSelector(".verdict");
   const screened = state.screens.at(-1);
@@ -509,9 +517,9 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && (await page.textContent(".score-label")) === "Strong match" && ["Four years of credit risk", "SAS and SQL scorecards", "No Basel exposure", "Green signals are not scored", "never blocks Save"].every((t) => verdictText.includes(t)), verdictText.slice(0, 160));
   await page.click(".call-qs > summary");
   check("call questions open with their ideal answers", await page.locator(".call-qs li div").isVisible() && (await page.locator(".call-qs li").innerText()).includes("Walk me through a scorecard"));
-  check("Quick screen sends the role, the CV and whitelisted fields only", Object.keys(screened).sort().join() === "jobRoleId,profile,resumeFilename,resumePdfBase64"
+  check("Quick screen sends the role, the id of the CV already uploaded, and whitelisted fields only", Object.keys(screened).sort().join() === "jobRoleId,profile,resumeFileId,resumeFilename,resumePdfBase64"
     && screened.jobRoleId === "r1" && screened.resumePdfBase64.startsWith("JVBER") && Object.keys(screened.profile).every((k) => SCREEN_PROFILE_KEYS.includes(k))
-    && screened.profile.expectedCTC === 9, JSON.stringify(screened.profile).slice(0, 200));
+    && state.fileCount === uploads && !("lastName" in screened.profile) && screened.profile.firstName === "Meera" && screened.profile.expectedCTC === 9, JSON.stringify(screened.profile).slice(0, 200));
   check("screening leaves the form alone", (await val("remarks")) === remarksBefore && (await val("expectedCTC")) === "9");
   const draftVerdicts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
   check("the result is kept in this page's draft under the role", Object.entries(draftVerdicts.drafts || {}).some(([k, d]) => k.includes("f=previous") && d.verdicts?.r1?.verdict.matchScore === 82));
@@ -522,6 +530,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.click(".add-verdict");
   check("the same result is not added twice", (await val("remarks")).split(LINE).length === 2 && /already in Remarks/.test(await page.textContent(".verdict")));
   await shot("08d-verdict");
+  check("a new result has no Screened earlier label", (await page.locator(".earlier").count()) === 0);
 
   // A result belongs to one role: another role hides it, and coming back shows it again.
   await pickRole("Data Engineer");
@@ -532,20 +541,28 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForSelector(".screen .notice.bad");
   check("a server without the screening endpoint says so and keeps the role", (await page.textContent(".screen .notice.bad")).includes("not available on Uhire yet") && (await roleSelect.inputValue()) === "r2");
   state.screenGone = false;
-  state.screen502 = true;
+  state.screenFails = true;
   await page.click(".screen-btn");
   await page.waitForFunction(() => /Screening could not finish/.test(document.querySelector(".screen .notice.bad")?.textContent || ""));
-  check("502 shows the server's message with Try again", (await page.locator(".screen .notice.bad .btn.link").textContent()) === "Try again");
-  state.screen502 = false;
+  check("a failure after a 200 status shows the server's message with Try again", (await page.locator(".screen .notice.bad .btn.link").textContent()) === "Try again");
+  state.screenFails = false;
+  state.reused = true;
   await page.click(".screen .notice.bad .btn.link");
   await page.waitForSelector(".verdict");
   check("Try again screens for the new role", state.screens.at(-1).jobRoleId === "r2");
+  check("a saved result says it was screened earlier", /^Screened earlier, \d+ Jan, \d+:\d\d [AP]M$/.test(await page.textContent(".earlier")), await page.textContent(".earlier"));
+  state.reused = false;
   await pickRole("Credit Risk Analyst");
   await page.waitForSelector(".verdict");
   check("back on the first role, its own result shows again", (await page.textContent(".screen-head")).includes("PO-7F3K2M") && state.screens.at(-1).jobRoleId === "r2");
   await input("expectedCTC").fill("10");
-  await page.waitForSelector(".screen-again");
-  check("Screen again is offered once the form changed", true);
+  await page.waitForTimeout(300);
+  check("a form change does not offer a new screening", (await page.locator(".screen-again").count()) === 0);
+  state.storageDown = true;
+  state.byFileId = [];
+  await page.setInputFiles('input[type="file"]', pdf2);
+  await page.waitForSelector(".screen-again:not([disabled])");
+  check("Screen again is offered once another CV is attached", (await page.textContent(".verdict")).includes("The CV changed since this result."));
   // A screening still running when the recruiter moves on is dropped, not shown on the next page.
   state.screenDelay = 2500;
   const screensBefore = state.screens.length;

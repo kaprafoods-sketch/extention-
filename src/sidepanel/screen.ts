@@ -6,11 +6,12 @@
  * A result belongs to one page and one role. It is kept in that page's draft under the role's id,
  * shown only while both still match, and a response that arrives after either changed is dropped.
  */
-import { api } from "../shared/api";
+import { afterCvSend, api, sendCv } from "../shared/api";
 import { FIELD_BY_KEY, SCREEN_SCORE_MAX, type FormValues } from "../shared/fields";
+import type { PdfFile } from "../shared/pdf";
 import { endpointMissing } from "../shared/roles";
 import {
-  addToRemarks, buildScreenBody, parseVerdict, readStored, remarksLine, scoreLabel, screenBlocker, screenInputs, type CallQuestion, type StoredVerdict,
+  addToRemarks, buildScreenBody, earlierLabel, parseVerdict, readStored, remarksLine, scoreLabel, screenBlocker, screenInputs, type CallQuestion, type StoredVerdict,
 } from "../shared/screening";
 import { clear, fill, h } from "./dom";
 import type { RoleBar } from "./roles";
@@ -22,7 +23,7 @@ export interface ScreenHost {
   /** The draft key of the page the form is for ("" on the Saved screen). */
   pageKey(): string;
   values(): FormValues;
-  pdf(): { base64: string; name: string } | null;
+  pdf(): PdfFile | null;
   /** The attached CV is still being read into the form. */
   readingCv(): boolean;
   /** Writes remarks the way typing does (marked typed, draft saved). */
@@ -111,15 +112,18 @@ export class ScreenView {
       this.state = { kind: "error", message: "You are offline. Quick screen needs a connection.", retry: true, roleId: role.id };
       return this.render();
     }
-    const body = buildScreenBody({ jobRoleId: role.id, values, pdf });
-    const inputs = screenInputs(values, pdf);
+    const inputs = screenInputs(pdf);
     this.cancel();
     const req = (this.request = { ctrl: new AbortController(), key, roleId: role.id });
     this.state = { kind: "loading" };
     this.remarksMsg = null;
     this.render();
 
+    const cv = await sendCv(this.host.token, pdf);
+    if (this.request !== req || req.ctrl.signal.aborted) return;
+    const body = buildScreenBody({ jobRoleId: role.id, values, cv, filename: pdf.name });
     const res = await api.screen(this.host.token, body, req.ctrl.signal);
+    afterCvSend(pdf, res);
     // Only the latest request counts, and only while its page and role are still the ones shown.
     if (this.request !== req || req.ctrl.signal.aborted) return;
     this.request = null;
@@ -187,11 +191,10 @@ export class ScreenView {
     this.el.hidden = !roles || roles.support !== "yes" || !this.host.pageKey();
     if (this.el.hidden) return clear(this.el);
     const role = roles!.chosen;
-    const values = this.host.values();
     const pdf = this.host.pdf();
     const blocker = screenBlocker({ roleChosen: !!role, hasPdf: !!pdf, readingCv: this.host.readingCv() });
     const stored = this.current();
-    const changed = !!stored && stored.inputs !== screenInputs(values, pdf);
+    const changed = !!stored && !!pdf && stored.inputs !== screenInputs(pdf);
     const st = this.state;
 
     const head = h("div", { class: "screen-head" }, h("h2", {}, "Quick screen"),
@@ -234,6 +237,7 @@ export class ScreenView {
         h("strong", { class: "score-label" }, scoreLabel(v.matchScore))),
       h("div", { class: "score", role: "img", "aria-label": `Match ${v.matchScore} out of ${SCREEN_SCORE_MAX}` },
         h("span", { class: "score-bar" }, h("span", { class: "score-fill", style: `width:${v.matchScore}%` }))),
+      v.screenedEarlier !== undefined ? h("div", { class: "muted earlier" }, earlierLabel(v.screenedEarlier)) : null,
       list(null, v.summary),
       list("Strengths", v.strengths),
       list("Gaps", v.gaps),
@@ -243,7 +247,7 @@ export class ScreenView {
       h("div", { class: "verdict-actions" },
         h("button", { type: "button", class: "btn secondary small add-verdict", onclick: () => this.addToRemarks(s) }, "Add to remarks"),
         changed ? h("button", { type: "button", class: "btn secondary small screen-again", disabled: !!blocker || waiting, onclick: () => void this.screen() }, "Screen again") : null),
-      changed ? h("div", { class: "muted" }, blocker ?? "The form or CV changed since this result.") : null,
+      changed ? h("div", { class: "muted" }, blocker ?? "The CV changed since this result.") : null,
       msg ? h("div", { class: msg.bad ? "error" : "ok", role: "status" }, msg.text) : null);
   }
 

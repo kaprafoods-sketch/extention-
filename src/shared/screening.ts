@@ -1,22 +1,18 @@
 /**
  * Quick screen: the attached CV against a job role (POST /ext/screen). The server runs the same AI
- * screening the portal runs on an application, and saves nothing. Pure logic: the panel builds the
+ * screening the portal runs on an application, and keeps the result for that CV file and role. Pure logic: the panel builds the
  * request here and reads the result here, so both are tested without a browser.
  *
- * `profile` holds only SCREEN_PROFILE_KEYS, so the form's personal details are not in it. The CV
+ * `profile` holds only SCREEN_PROFILE_KEYS: of the personal details, first name and gender. The CV
  * itself goes as it is, like in the portal.
  */
 import {
   FIELD_BY_KEY, SCORE_BANDS, SCREEN_FILENAME_MAX, SCREEN_PROFILE_KEYS, SCREEN_SCORE_MAX, type FormValues,
 } from "./fields";
+import type { CvRef } from "./api";
 import { checkField, computedCtc, isVisible, type Captured } from "./validate";
 
-export interface ScreenBody {
-  jobRoleId: string;
-  profile: Captured;
-  resumePdfBase64: string;
-  resumeFilename: string;
-}
+export type ScreenBody = CvRef & { jobRoleId: string; profile: Captured; resumeFilename: string };
 
 export interface CallQuestion { question: string; idealAnswer: string }
 
@@ -26,13 +22,15 @@ export interface Verdict {
   strengths: string[];
   gaps: string[];
   questions: CallQuestion[];
+  /** The server already had this result (same CV file and role): when it was made. */
+  screenedEarlier?: string;
 }
 
 /** A result as the draft keeps it: for one page (the draft) and one role (its key in the map). */
 export interface StoredVerdict {
   verdict: Verdict;
   role: { id: string; title: string; jobCode: string };
-  /** What was screened, to tell when the form or CV has changed since ("Screen again"). */
+  /** Which CV was screened, to tell when another one is attached ("Screen again"). */
   inputs: string;
 }
 
@@ -133,22 +131,22 @@ export function screenBlocker(opts: { roleChosen: boolean; hasPdf: boolean; read
   return null;
 }
 
-/** The request body. The panel's CV size limit keeps it under the server's 10 MB body limit. */
-export function buildScreenBody(opts: { jobRoleId: string; values: FormValues; pdf: { base64: string; name: string }; now?: Date }): ScreenBody {
+/** The request body. `cv` comes from sendCv: the id of the upload, or the file itself. */
+export function buildScreenBody(opts: { jobRoleId: string; values: FormValues; cv: CvRef; filename: string; now?: Date }): ScreenBody {
   return {
     jobRoleId: opts.jobRoleId,
     profile: screenProfile(opts.values, opts.now),
-    resumePdfBase64: opts.pdf.base64,
-    resumeFilename: opts.pdf.name.slice(0, SCREEN_FILENAME_MAX),
+    ...opts.cv,
+    resumeFilename: opts.filename.slice(0, SCREEN_FILENAME_MAX),
   };
 }
 
 /**
- * A short fingerprint of what a screening looked at: the profile and the PDF. When it changes
- * after a result, "Screen again" is offered.
+ * A short fingerprint of the CV. Another CV after a result offers "Screen again". Form changes do
+ * not: the server returns the saved result for the same CV and role whatever the form says.
  */
-export function screenInputs(values: FormValues, pdf: { base64: string; name: string } | null): string {
-  const s = JSON.stringify([screenProfile(values), pdf ? [pdf.name, pdf.base64.length, pdf.base64.slice(-64)] : null]);
+export function screenInputs(pdf: { base64: string }): string {
+  const s = `${pdf.base64.length}:${pdf.base64.slice(-64)}`;
   // FNV-1a, 32 bit: enough to notice a change, short enough to keep in the draft.
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
@@ -176,7 +174,17 @@ export function parseVerdict(data: unknown): Verdict | null {
       const x = q && typeof q === "object" ? (q as Record<string, unknown>) : {};
       return { question: str(x.question), idealAnswer: str(x.idealAnswer) };
     }).filter((q) => q.question),
+    ...(o.reused === true ? { screenedEarlier: str(o.screenedAt) } : {}),
   };
+}
+
+/** "Screened earlier, 1 Jan, 5:40 PM", in the recruiter's own time zone. */
+export function earlierLabel(iso: string, timeZone?: string): string {
+  const at = new Date(iso);
+  if (!iso || Number.isNaN(at.getTime())) return "Screened earlier";
+  const day = at.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone });
+  const time = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZone }).replace(/\s/g, " ");
+  return `Screened earlier, ${day}, ${time}`;
 }
 
 /** Results kept in a draft, without any an older version of the panel stored in another shape. */
