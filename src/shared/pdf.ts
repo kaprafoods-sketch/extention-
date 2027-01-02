@@ -3,7 +3,13 @@ import { formatBytes } from "./util";
 import { textToPdf } from "./textpdf";
 import { wordToText } from "./word";
 
-export interface PdfFile { name: string; bytes: number; base64: string }
+export interface PdfFile {
+  name: string; bytes: number; base64: string;
+  /** Set once the file is in Uhire's storage (see sendCv in api.ts). Memory only. */
+  upload?: { fileId: string; at: number };
+  /** The server refused a request that used the upload: send the file itself from now on. */
+  noUpload?: boolean;
+}
 
 /** Same checks the API makes, done first so a bad file never leaves the browser. */
 export function pdfProblem(bytes: number, head: Uint8Array): string | null {

@@ -1,5 +1,5 @@
 /** The capture screen: page reading, CV attach, the form, duplicate check and saving. */
-import { api, type CaptureBody } from "../shared/api";
+import { afterCvSend, sendCv, api, type CaptureBody } from "../shared/api";
 import { BODY_MAX_BYTES, EMAIL_CHECK_DEBOUNCE_MS, PORTAL_BASE } from "../shared/config";
 import { fieldsForMessage, mapErrorList } from "../shared/errors";
 import { FIELD_BY_KEY, PLATFORMS, emptyValues, labelOf, type FormValues, type Platform } from "../shared/fields";
@@ -945,7 +945,8 @@ export class CaptureView {
     // Quick screen waits for the CV's values: it sends the form along with the CV.
     this.readingPdf = pdf;
     this.screen.render();
-    const res = await api.parseCv(this.token, pdf.base64, pdf.name);
+    const res = await api.parseCv(this.token, await sendCv(this.token, pdf), pdf.name);
+    afterCvSend(pdf, res);
     if (this.readingPdf === pdf) this.readingPdf = null;
     // The recruiter may have moved to another candidate while the CV was read: drop the result.
     if (this.disposed || this.pdf !== pdf || urlKey(this.profileUrl) !== forUrl) return;
@@ -1130,7 +1131,13 @@ export class CaptureView {
     this.topError.hidden = true;
     this.form.setErrors({});
     this.refreshSave();
+    const pdf = this.pdf;
+    if (pdf) {
+      const cv = await sendCv(this.token, pdf);
+      if ("resumeFileId" in cv) { delete body.resumePdfBase64; body.resumeFileId = cv.resumeFileId; }
+    }
     const res = await api.capture(this.token, body);
+    if (pdf) afterCvSend(pdf, res);
     this.busy = false;
     if (this.disposed) return;
     this.refreshSave();

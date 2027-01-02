@@ -127,7 +127,7 @@ describe("api client", () => {
     reply(500, { success: false, message: "Internal server error" });
     expect((await api.me("t")).message).toBe("Something went wrong, try again");
     reply(502, { success: false, message: "AI could not read this CV. Fill the fields manually." });
-    expect((await api.parseCv("t", "x")).message).toMatch(/AI could not read/);
+    expect((await api.parseCv("t", { resumePdfBase64: "x" })).message).toMatch(/AI could not read/);
     reply(504, "<html>gateway</html>");
     expect(await api.me("t")).toMatchObject({ ok: false, status: 504, message: "Something went wrong, try again" });
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));

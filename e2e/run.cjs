@@ -52,18 +52,30 @@ const SCREEN_PROFILE_KEYS = ["currentCompany", "currentDesignation", "employment
   "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
   "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, screens: [], screenGone: false, screen429: false, screen502: false, screenDelay: 0 };
+const state = { tokenValid: true, captures: [], calls: [], noV2: false, files: {}, fileCount: 0, byFileId: [], storageDown: false, screens: [], screenGone: false, screen429: false, screen502: false, screenDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
 };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
-  let raw = "";
-  req.on("data", (c) => (raw += c));
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
-    const body = raw ? JSON.parse(raw) : {};
+    const raw = Buffer.concat(chunks);
     state.calls.push(`${req.method} ${url.pathname}`);
+    // Stands in for the storage a CV is uploaded to.
+    if (url.pathname.startsWith("/storage/")) {
+      if (state.storageDown || req.headers.authorization) { res.writeHead(403); return res.end(); }
+      state.files[url.pathname.split("/").pop()] = raw.toString("base64");
+      res.writeHead(200); return res.end();
+    }
+    const body = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+    if (body.resumeFileId) {
+      state.byFileId.push(url.pathname);
+      if (body.resumePdfBase64) return env(res, 400, { message: "Send the CV once, not twice" });
+      body.resumePdfBase64 = state.files[body.resumeFileId] || "";
+    }
     if (url.pathname.startsWith("/profile")) { res.writeHead(200, { "Content-Type": "text/html" }); return res.end("<h1>Profile page</h1>"); }
     if (url.pathname === "/api/v1/ext/pair") {
       if (body.code !== "AB12CD") return env(res, 400, { message: "Invalid or expired pairing code. Generate a new one from the portal." });
@@ -97,6 +109,10 @@ const server = http.createServer((req, res) => {
     if (url.pathname === "/api/v1/ext/candidate-exists") {
       const exists = url.searchParams.get("email") === "exists@uhire.in";
       return env(res, 200, { data: exists ? { exists: true, path: "/candidate/view/111" } : { exists: false } });
+    }
+    if (url.pathname === "/api/v1/ext/cv-upload-url") {
+      const fileId = `f${++state.fileCount}`;
+      return env(res, 200, { data: { fileId, uploadUrl: `http://127.0.0.1:${PORT}/storage/${fileId}` } });
     }
     if (url.pathname === "/api/v1/ext/parse-cv") {
       if (!Buffer.from(body.resumePdfBase64, "base64").toString("latin1").startsWith("%PDF-")) return env(res, 400, { message: "File is not a PDF" });
@@ -295,6 +311,12 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await shot("06-saved");
   const sent = state.captures.at(-1);
   const c = sent.captured;
+  check("each attached CV is uploaded once (attached twice here), then read and saved by its id", state.byFileId.includes("/api/v1/ext/parse-cv") && state.byFileId.includes("/api/v1/ext/capture")
+    && state.fileCount === 2 && state.calls.filter((c) => c.startsWith("PUT /storage/")).length === state.fileCount
+    && state.calls.filter((c) => c.endsWith("/parse-cv")).length === state.fileCount, [state.fileCount, ...Object.entries(state.files).map(([k, v]) => `${k}:${v.length}:${v.slice(-12)}`), ...state.calls.filter((c) => /storage|upload|parse|capture/.test(c)), ...state.byFileId].join(" , "));
+  // From here storage is down: every later read and save must still work with the file in the request.
+  state.storageDown = true;
+  state.byFileId = [];
   console.log(JSON.stringify({ ...sent, resumePdfBase64: `<${sent.resumePdfBase64?.length} chars>`, resumeParsedData: sent.resumeParsedData ? "<present>" : undefined }, null, 1));
   check("capture payload types match the document",
     c.totalExperienceMonths === 62 && c.relevantExperienceMonths === 48 && c.currentCTCFixed === 11 && !("currentCTC" in c)
@@ -640,6 +662,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await rdx.close();
   await page.bringToFront();
 
+  check("with storage down, CVs are still read and saved in the request", state.byFileId.length === 0 && state.calls.filter((c) => c === "POST /api/v1/ext/cv-upload-url").length > 1);
   // 9b. A server without the job role endpoints (a chosen role is stored): capture as before.
   state.noV2 = true;
   await page.reload();

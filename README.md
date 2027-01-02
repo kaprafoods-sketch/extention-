@@ -33,6 +33,8 @@ What works today:
   or clicks anything on Naukri.
 - Quick screen: a button that scores the attached CV against the chosen role, with the same AI
   screening as the portal. It never runs by itself, never changes the form and never blocks Save.
+- CVs upload straight to Uhire storage (`POST /ext/cv-upload-url`, then a PUT) and go to CV reading
+  and Save as an id. If the upload fails, the file goes in the request as before. Quick screen sends the file.
 - On a server without the job role endpoints, the role bar and Quick screen stay hidden and capture
   works as before.
 - Copilot is built but switched off (`COPILOT_ENABLED` in `config.ts`): the backend has no endpoints for it.

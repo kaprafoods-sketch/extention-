@@ -2,6 +2,7 @@
 import { API_BASE } from "./config";
 import { ROLE_LIST_LIMIT, type Platform } from "./fields";
 import type { ParsedCv } from "./normalize";
+import type { PdfFile } from "./pdf";
 import type { ScreenBody } from "./screening";
 import type { CopilotBody } from "./copilot";
 import type { Captured } from "./validate";
@@ -27,7 +28,9 @@ export interface CaptureBody {
   profileUrl: string;
   captured: Captured;
   fieldSources?: Record<string, "page" | "cv" | "typed">;
+  /** The CV: the file itself, or the id of a direct upload. */
   resumePdfBase64?: string;
+  resumeFileId?: string;
   resumeFilename?: string;
   resumeParsedData?: ParsedCv;
 }
@@ -39,6 +42,9 @@ export interface ParseResult { parsedTextChars?: number; parsed: ParsedCv }
 const GENERIC = "Something went wrong, try again";
 const SHORT_TIMEOUT = 30_000;
 const LONG_TIMEOUT = 150_000;   // AI parsing and PDF uploads
+const UPLOAD_TIMEOUT = 90_000;
+/** An uploaded CV is used again for a day, then uploaded afresh. */
+const UPLOAD_REUSE_MS = 24 * 60 * 60 * 1000;
 const SCREEN_TIMEOUT = 150_000;
 const COPILOT_TIMEOUT = 90_000;
 
@@ -91,6 +97,42 @@ async function call<T>(path: string, opts: CallOpts = {}): Promise<ApiResult<T>>
   return fail(res.status, text, data, !env);
 }
 
+export type CvRef = { resumeFileId: string } | { resumePdfBase64: string };
+
+/**
+ * How a CV goes to parse-cv and capture: uploaded once straight to storage, then sent as its id.
+ * Any failure on the way falls back to sending the file in the request, so an upload problem never
+ * stops a capture.
+ */
+export async function sendCv(token: string, pdf: PdfFile): Promise<CvRef> {
+  const inline = { resumePdfBase64: pdf.base64 };
+  if (pdf.noUpload) return inline;
+  if (pdf.upload && Date.now() - pdf.upload.at <= UPLOAD_REUSE_MS) return { resumeFileId: pdf.upload.fileId };
+  pdf.upload = undefined;
+  try {
+    const res = await call<{ uploadUrl?: string; fileId?: string }>("/api/v1/ext/cv-upload-url", {
+      method: "POST", token, body: { filename: pdf.name, size: pdf.bytes },
+    });
+    if (!res.ok || !res.data.uploadUrl || !res.data.fileId) return inline;
+    const put = await fetch(res.data.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": "application/pdf" },
+      body: Uint8Array.from(atob(pdf.base64), (c) => c.charCodeAt(0)),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT),
+    });
+    if (!put.ok) return inline;
+    pdf.upload = { fileId: res.data.fileId, at: Date.now() };
+    return { resumeFileId: res.data.fileId };
+  } catch {
+    return inline;
+  }
+}
+
+/** After a 400 to a request that used the upload, the next try sends the file itself. */
+export function afterCvSend(pdf: PdfFile, res: ApiResult<unknown>): void {
+  if (!res.ok && res.status === 400 && pdf.upload) { pdf.upload = undefined; pdf.noUpload = true; }
+}
+
 export const api = {
   pair: (code: string, deviceInfo: string) =>
     call<{ token: string; user: PairedUser }>("/api/v1/ext/pair", {
@@ -103,10 +145,10 @@ export const api = {
   candidateExists: (token: string, email: string, signal?: AbortSignal) =>
     call<ExistsResult>(`/api/v1/ext/candidate-exists?email=${encodeURIComponent(email)}`, { token, signal }),
 
-  parseCv: (token: string, resumePdfBase64: string, resumeFilename?: string) =>
+  parseCv: (token: string, cv: CvRef, resumeFilename?: string) =>
     call<ParseResult>("/api/v1/ext/parse-cv", {
       method: "POST", token, timeoutMs: LONG_TIMEOUT,
-      body: { resumePdfBase64, ...(resumeFilename ? { resumeFilename: resumeFilename.slice(0, 150) } : {}) },
+      body: { ...cv, ...(resumeFilename ? { resumeFilename: resumeFilename.slice(0, 150) } : {}) },
     }),
 
   capture: (token: string, body: CaptureBody) =>
