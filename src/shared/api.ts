@@ -1,6 +1,7 @@
 /** Client for the Uhire Capture API. Every response shares one envelope; `success` is read first. */
 import { API_BASE } from "./config";
 import { ROLE_LIST_LIMIT, type Platform } from "./fields";
+import type { ActivityTags, ProfileView } from "./activity";
 import type { ParsedCv } from "./normalize";
 import type { PdfFile } from "./pdf";
 import type { ScreenBody } from "./screening";
@@ -23,7 +24,7 @@ export type ApiResult<T> =
       retryAfter?: number;
     };
 
-export interface CaptureBody {
+export interface CaptureBody extends ActivityTags {
   platform: Platform;
   profileUrl: string;
   captured: Captured;
@@ -147,8 +148,12 @@ export const api = {
 
   me: (token: string) => call<PairedUser>("/api/v1/ext/me", { token }),
 
-  candidateExists: (token: string, email: string, signal?: AbortSignal) =>
-    call<ExistsResult>(`/api/v1/ext/candidate-exists?email=${encodeURIComponent(email)}`, { token, signal }),
+  candidateExists: (token: string, email: string, signal?: AbortSignal, tags: ActivityTags = {}) =>
+    call<ExistsResult>(`/api/v1/ext/candidate-exists?${new URLSearchParams({ email, ...tags })}`, { token, signal }),
+
+  /** Profiles opened, for the team reports. Used by ActivityLog only. */
+  recordViews: (token: string, views: ProfileView[]) =>
+    call<unknown>("/api/v1/ext/profile-views", { method: "POST", token, body: { views } }),
 
   parseCv: (token: string, cv: CvRef, resumeFilename?: string) =>
     call<ParseResult>("/api/v1/ext/parse-cv", {

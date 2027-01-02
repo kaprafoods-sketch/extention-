@@ -81,7 +81,8 @@ export function checkField(def: FieldDef, raw: FormValue | undefined, now: Date 
 }
 
 function yearRange(def: FieldDef, now: Date): [number, number] | null {
-  return def.key.endsWith("YearOfPassing") ? [1970, now.getFullYear() + 1] : null;
+  // A PG still being studied can end years from now; the API takes the same ranges.
+  return def.key.endsWith("YearOfPassing") ? [1970, now.getFullYear() + (def.key === "pgYearOfPassing" ? 6 : 1)] : null;
 }
 
 export function isVisible(def: FieldDef, values: FormValues): boolean {

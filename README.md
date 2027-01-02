@@ -35,6 +35,8 @@ What works today:
   screening as the portal. It never runs by itself, never changes the form and never blocks Save.
 - CVs upload straight to Uhire storage (`POST /ext/cv-upload-url`, then a PUT) and go to CV reading,
   Quick screen and Save as one id. If the upload fails, the file goes in the request as before.
+- Team reports: counts the Naukri and Resdex profiles a recruiter opens, Quick screens and saves, by
+  job role. See "Team activity" below.
 - On a server without the job role endpoints, the role bar and Quick screen stay hidden and capture
   works as before.
 - Copilot is built but switched off (`COPILOT_ENABLED` in `config.ts`): the backend has no endpoints for it.
@@ -97,6 +99,7 @@ replace the personal data the same way, and never commit a real candidate's page
 | `src/shared/pageread/` | Reads a Resdex profile: copies strings out of the page, then turns them into form values through the same checks as a CV. |
 | `src/shared/api.ts` | The API calls and the response envelope (with `retryAfter` on 429 and `noEnvelope` for an older server). |
 | `src/shared/roles.ts` | Reads job roles from the server's answers, today's first, and tells a missing endpoint from a missing role. |
+| `src/shared/activity.ts` | Team reports: the notice, the profile key and the queue of opened profiles. |
 | `src/shared/screening.ts` | Builds the Quick screen request and reads the result. |
 | `src/sidepanel/screen.ts` | The Quick screen box and result card on the capture screen. |
 | `src/shared/copilot.ts` | Copilot reply and usage, and the message with personal details left out. |
@@ -155,6 +158,14 @@ replace the personal data the same way, and never commit a real candidate's page
 - **One page, one role.** A result is kept in that page's draft under the role id and shows only while both match. A run still going when either changes is cancelled.
 - **Add to remarks** adds one line ("Quick screen for PO-7F3K2M: 82/100, Strong match"), marked typed. **Screen again** appears only once another CV is attached. Form changes do not start a new screening.
 - **States**: loading; 429 counts down `retryAfter`; 400, 409 and 422 show the server's message with Try again; offline says so; 404 means the role is gone.
+
+## Team activity
+
+- **What is counted.** A profile counts as opened once the panel has read it, so the panel must be open and Naukri access allowed. It is sent to `POST /ext/profile-views` as `{ profileKey, jobRoleId, openedAt }`. Quick screens and saves are counted by the server from their own requests, which carry the same `profileKey`.
+- **Agreement first.** Nothing here is sent until the recruiter clicks "I agree" under `ACTIVITY_NOTICE`, once per pairing. The Chrome Web Store requires that click inside the extension. Unpairing clears it and any views not sent yet.
+- **Profile key.** A SHA-256 of name, company, designation and experience as the page shows them. The page address changes with every search and the email is often hidden. No name, email or address is sent for this. If the page changes one of those values, the profile counts again.
+- **Role.** The role chosen when the profile opens. If none is chosen yet, the next one chosen. On the server a Quick screen or a save moves it to the role used there.
+- **Never in the way.** Views wait in storage (3 days, 500 at most) until Uhire has them. No error is shown. A server without the endpoint is asked once per panel start.
 
 ## Page reading (Naukri and Resdex)
 

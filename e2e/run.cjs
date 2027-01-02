@@ -52,7 +52,7 @@ const SCREEN_PROFILE_KEYS = ["firstName", "gender", "reasonForChange", "currentC
   "preferredLocations", "openToRelocate", "shiftPreference", "workModePreference", "currentCTC", "expectedCTC", "noticePeriodDays",
   "noticePeriodServing", "ugDegree", "ugSpecialization", "ugInstitute", "pgDegree", "pgSpecialization", "pgInstitute", "certifications"];
 
-const state = { tokenValid: true, captures: [], calls: [], noV2: false, files: {}, fileCount: 0, byFileId: [], storageDown: false, reused: false, screens: [], screenGone: false, screen429: false, screenFails: false, screenDelay: 0 };
+const state = { tokenValid: true, captures: [], views: [], checks: [], calls: [], noV2: false, files: {}, fileCount: 0, byFileId: [], storageDown: false, reused: false, screens: [], screenGone: false, screen429: false, screenFails: false, screenDelay: 0 };
 const env = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ statusCode: status, success: status < 300, timestamp: new Date().toISOString(), ...body }));
@@ -111,7 +111,13 @@ const server = http.createServer((req, res) => {
       return setTimeout(() => env(res, 200, { data: verdict }), state.screenDelay);
     }
     if (url.pathname === "/api/v1/ext/me") return env(res, 200, { data: { fullName: "Priya Verma", email: "priya@uhire.in" } });
+    if (url.pathname === "/api/v1/ext/profile-views") {
+      if (state.noViews) return env(res, 404, { message: "Endpoint 'POST /api/v1/ext/profile-views' not found", data: { path: url.pathname } });
+      state.views.push(...body.views);
+      return env(res, 200, { data: {} });
+    }
     if (url.pathname === "/api/v1/ext/candidate-exists") {
+      state.checks.push(Object.fromEntries(url.searchParams));
       const exists = url.searchParams.get("email") === "exists@uhire.in";
       return env(res, 200, { data: exists ? { exists: true, path: "/candidate/view/111" } : { exists: false } });
     }
@@ -182,6 +188,9 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.fill(".code-input", "ab 12cd");
   await page.waitForSelector(".form");
   check("pairing sends cleaned code + deviceInfo", state.pairBody.code === "AB12CD" && !!state.pairBody.deviceInfo, JSON.stringify(state.pairBody));
+  check("after pairing the panel asks to agree to team reports, and counts nothing before that", (await page.textContent(".activity-notice")).includes("does not record your other browsing") && state.views.length === 0);
+  await page.click(".activity-notice .btn");
+  check("the notice goes once agreed", (await page.locator(".activity-notice").count()) === 0);
   check("header shows paired recruiter", (await page.textContent("#who")).includes("Paired as Priya Verma"));
 
   // 1b. Job role dropdown
@@ -465,6 +474,14 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && cvNotesText.includes("Use CV value") && cvNotesText.includes("kept \"4y 6m\" from the page, the CV reader said \"1y 6m\""));
   check("CV reader's remarks are offered, not saved", !String(fromPage.captured.remarks ?? "").includes("CFA and FRM")
     && cvNotesText.includes("Suggested remarks from the CV reader"));
+  {
+    const v = state.views.filter((x) => x.profileKey === fromPage.profileKey);
+    const sent = JSON.stringify(state.views).toLowerCase();
+    check("opening a Resdex profile is counted once, with the chosen role", v.length === 1 && v[0].jobRoleId === "r1" && fromPage.jobRoleId === "r1" && !Number.isNaN(Date.parse(v[0].openedAt)), JSON.stringify(v));
+    check("the email check counts on the same profile and role", state.checks.some((c) => c.profileKey === fromPage.profileKey && c.jobRoleId === "r1"));
+    check("a counted view carries a hash, a role and a time, nothing personal", state.views.every((x) => Object.keys(x).sort().join() === "jobRoleId,openedAt,profileKey" && /^[a-f0-9]{64}$/.test(x.profileKey))
+      && !["ananya", "kulkarni", "naukri", "@"].some((w) => sent.includes(w)));
+  }
   check("stored link keeps no search session and no fragment", fromPage.profileUrl === "https://resdex.naukri.com/v3/preview", fromPage.profileUrl);
   // No click: opening the next profile starts its capture.
   await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=previous");
@@ -517,9 +534,10 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
     && (await page.textContent(".score-label")) === "Strong match" && ["Four years of credit risk", "SAS and SQL scorecards", "No Basel exposure", "Green signals are not scored", "never blocks Save"].every((t) => verdictText.includes(t)), verdictText.slice(0, 160));
   await page.click(".call-qs > summary");
   check("call questions open with their ideal answers", await page.locator(".call-qs li div").isVisible() && (await page.locator(".call-qs li").innerText()).includes("Walk me through a scorecard"));
-  check("Quick screen sends the role, the id of the CV already uploaded, and whitelisted fields only", Object.keys(screened).sort().join() === "jobRoleId,profile,resumeFileId,resumeFilename,resumePdfBase64"
+  check("Quick screen sends the role, the id of the CV already uploaded, and whitelisted fields only", Object.keys(screened).sort().join() === "jobRoleId,profile,profileKey,resumeFileId,resumeFilename,resumePdfBase64"
     && screened.jobRoleId === "r1" && screened.resumePdfBase64.startsWith("JVBER") && Object.keys(screened.profile).every((k) => SCREEN_PROFILE_KEYS.includes(k))
     && state.fileCount === uploads && !("lastName" in screened.profile) && screened.profile.firstName === "Meera" && screened.profile.expectedCTC === 9, JSON.stringify(screened.profile).slice(0, 200));
+  check("the Quick screen names the profile that was counted as opened", state.views.some((v) => v.profileKey === screened.profileKey), screened.profileKey);
   check("screening leaves the form alone", (await val("remarks")) === remarksBefore && (await val("expectedCTC")) === "9");
   const draftVerdicts = await sw.evaluate(() => chrome.storage.local.get("drafts"));
   check("the result is kept in this page's draft under the role", Object.entries(draftVerdicts.drafts || {}).some(([k, d]) => k.includes("f=previous") && d.verdicts?.r1?.verdict.matchScore === 82));
@@ -676,10 +694,35 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.waitForFunction(() => document.querySelector(".cv-name")?.textContent.includes("rohan.pdf"), null, { timeout: 10000 }).catch(() => {});
   check("a downloaded Word CV is converted to PDF when used", (await page.textContent(".cv-name")).includes("rohan.pdf")
     && state.calls.filter((c) => c === "POST /api/v1/ext/parse-cv").length === parses + 1);
-  await rdx.close();
-  await page.bringToFront();
 
   check("with storage down, CVs are still read and saved in the request", state.byFileId.length === 0 && state.calls.filter((c) => c === "POST /api/v1/ext/cv-upload-url").length > 1);
+  // 9a. Updated from a version without the notice, on a server without the tracking endpoint.
+  {
+    await sw.evaluate(() => chrome.storage.local.remove("activityAgreed"));
+    state.noViews = true;
+    await rdx.goto("https://resdex.naukri.com/v3/preview?tabKey=profile&f=employed");
+    await rdx.bringToFront();
+    const calls = () => state.calls.filter((c) => c === "POST /api/v1/ext/profile-views").length;
+    const before = calls();
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('.field[data-key="firstName"] input')?.value === "Ananya");
+    await page.waitForTimeout(300);
+    const queued = () => sw.evaluate(async () => ((await chrome.storage.local.get("profileViews")).profileViews || []).length);
+    check("after the update the notice shows, and nothing is counted until it is agreed", await page.locator(".activity-notice").isVisible() && calls() === before && (await queued()) === 0);
+    await shot("12-activity-notice");
+    await page.click(".activity-notice .btn");
+    await page.waitForTimeout(300);
+    check("after I agree the profile on screen counts; a server without the endpoint shows no error and the view waits",
+      (await page.locator(".activity-notice").count()) === 0 && calls() === before + 1 && (await queued()) === 1 && !/Endpoint/.test(await page.textContent("body")));
+    state.noViews = false;
+    const had = state.views.length;
+    await page.reload();
+    await page.waitForSelector(".form");
+    await page.waitForTimeout(500);
+    check("the waiting view is sent once the server has the endpoint, and the notice stays gone", state.views.length > had && (await queued()) === 0 && (await page.locator(".activity-notice").count()) === 0);
+  }
+  await rdx.close();
+  await page.bringToFront();
   // 9b. A server without the job role endpoints (a chosen role is stored): capture as before.
   state.noV2 = true;
   await page.reload();
@@ -693,7 +736,7 @@ const check = (name, ok, detail = "") => { results.push({ name, ok }); console.l
   await page.reload();
   await page.waitForSelector(".code-input");
   const stored = await sw.evaluate(() => chrome.storage.local.get(null));
-  check("401 clears the token and returns to pairing", !stored.auth && (await page.textContent(".pair .notice")).includes("revoked"));
+  check("401 clears the token and returns to pairing", !stored.auth && !stored.activityAgreed && !stored.profileViews && (await page.textContent(".pair .notice")).includes("revoked"));
   check("unsaved draft kept through unpairing", Object.values(stored.drafts || {}).some((d) => d.values.lastName === "Unsaved"));
   await shot("07-revoked");
 

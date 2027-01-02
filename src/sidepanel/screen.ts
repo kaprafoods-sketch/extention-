@@ -26,6 +26,8 @@ export interface ScreenHost {
   pdf(): PdfFile | null;
   /** The attached CV is still being read into the form. */
   readingCv(): boolean;
+  /** The profile in team reports, once the recruiter has agreed to them. */
+  profileKey(): string | undefined;
   /** Writes remarks the way typing does (marked typed, draft saved). */
   setRemarks(text: string): void;
   /** The verdicts changed: keep them in the draft. */
@@ -121,7 +123,7 @@ export class ScreenView {
 
     const cv = await sendCv(this.host.token, pdf);
     if (this.request !== req || req.ctrl.signal.aborted) return;
-    const body = buildScreenBody({ jobRoleId: role.id, values, cv, filename: pdf.name });
+    const body = buildScreenBody({ jobRoleId: role.id, values, cv, filename: pdf.name, profileKey: this.host.profileKey() });
     const res = await api.screen(this.host.token, body, req.ctrl.signal);
     afterCvSend(pdf, res);
     // Only the latest request counts, and only while its page and role are still the ones shown.

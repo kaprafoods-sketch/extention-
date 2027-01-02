@@ -1,4 +1,5 @@
 import { api, type PairedUser } from "../shared/api";
+import { ACTIVITY_NOTICE, ActivityLog, clearActivity, hasAgreed, setAgreed } from "../shared/activity";
 import { COPILOT_ENABLED } from "../shared/config";
 import { clearAuth, getAuth, getTodayLog, setAuth, type Auth } from "../shared/storage";
 import { todayOnly } from "../shared/review";
@@ -11,6 +12,7 @@ import { CopilotView } from "./copilot";
 const header = document.getElementById("who")!;
 const main = document.getElementById("main")!;
 const roleSlot = document.getElementById("rolebar")!;
+const noticeSlot = document.getElementById("notice")!;
 const tabs = document.getElementById("tabs")!;
 const copilotSlot = document.getElementById("copilot")!;
 let view: CaptureView | null = null;
@@ -72,12 +74,14 @@ async function unpair(message?: string): Promise<void> {
   copilot = null;
   copilotSlot.replaceChildren();
   showTab("capture");
-  await clearAuth();
+  noticeSlot.replaceChildren();
+  await Promise.all([clearAuth(), clearActivity()]);
   void showHeader(null);
   renderPair(main, (auth) => void showCapture(auth), message);
 }
 
 async function showCapture(auth: Auth, offline = false): Promise<void> {
+  const agreed = await hasAgreed();
   void showHeader(auth.user, offline);
   view?.dispose();
   roles?.dispose();
@@ -87,8 +91,16 @@ async function showCapture(auth: Auth, offline = false): Promise<void> {
   roleSlot.replaceChildren(bar.el);
   bar.subscribe(renderTabs);
   void bar.start();
+  const log = new ActivityLog(auth.token);
   const capture = (view = new CaptureView(main, auth.token, (message) => void unpair(message),
-    () => { if (shown) void showHeader(shown.user, shown.offline); }, bar));
+    () => { if (shown) void showHeader(shown.user, shown.offline); }, bar, agreed ? log : null));
+  if (agreed) void log.record(); // Sends what an earlier panel could not.
+  else fill(noticeSlot, h("div", { class: "activity-notice", role: "status" }, h("span", {}, ACTIVITY_NOTICE),
+    h("button", { type: "button", class: "btn secondary small", onclick: () => {
+      noticeSlot.replaceChildren();
+      void setAgreed();
+      capture.startActivity(log);
+    } }, "I agree")));
   if (COPILOT_ENABLED) {
     copilot = new CopilotView({
       token: auth.token,

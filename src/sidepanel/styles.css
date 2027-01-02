@@ -238,6 +238,8 @@ details.section:not([open]) { padding-bottom: 0; }
 .t-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Role bar (v2): which job role the recruiter works on, under the header */
+.activity-notice { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #fff; border-bottom: 1px solid var(--secondary); font-size: 12px; }
+.activity-notice .btn { flex: none; }
 .rolebar { background: var(--wash); border-bottom: 1px solid var(--primary); padding: 6px 16px; }
 .role-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
 .role-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }

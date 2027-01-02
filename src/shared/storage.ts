@@ -17,6 +17,8 @@ export interface Draft {
   updatedAt: number;
   /** Screening verdicts for this page, by job role id. A verdict is never shown on another page or role. */
   verdicts?: Record<string, StoredVerdict>;
+  /** The profile in team reports (activity.ts). Kept so a reopened draft counts as the same one. */
+  profileKey?: string;
 }
 
 const AUTH_KEY = "auth";

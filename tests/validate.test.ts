@@ -88,6 +88,9 @@ describe("education", () => {
   it("limits year of passing to 1970 through next year", () => {
     expect(run({ ugYearOfPassing: "2027" }).errors).toEqual({});
     expect(run({ ugYearOfPassing: "2028" }).errors.ugYearOfPassing).toBeTruthy();
+    // A PG still being studied, as in the 1.7.0 build.
+    expect(run({ pgDegree: "MBA / PGDM", pgYearOfPassing: "2032" }).errors).not.toHaveProperty("pgYearOfPassing");
+    expect(run({ pgDegree: "MBA / PGDM", pgYearOfPassing: "2033" }).errors.pgYearOfPassing).toBeTruthy();
     expect(run({ ugYearOfPassing: "1969" }).errors.ugYearOfPassing).toBeTruthy();
   });
 });

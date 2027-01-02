@@ -20,6 +20,7 @@ const MAKING_PDF = "Making a PDF from the page text…";
 /** A finished download older than this is not offered (it is probably someone else's CV). */
 const DOWNLOAD_FRESH_MS = 5 * 60 * 1000;
 import { detectPlatform, shortUrl, stableProfileUrl, urlKey } from "../shared/platform";
+import { newProfileKey, pageProfileKey, type ActivityLog, type ActivityTags } from "../shared/activity";
 import { addTodayEntry, deleteDraft, getDraft, getTodayLog, saveDraft, type FieldSource } from "../shared/storage";
 import { formatBytes, isValidEmail } from "../shared/util";
 import { validateForm, type FieldErrors } from "../shared/validate";
@@ -108,7 +109,9 @@ export class CaptureView {
   private screen: ScreenView;
 
   constructor(private root: HTMLElement, private token: string, private onUnpaired: (message: string) => void,
-    private onSaved: () => void = () => {}, roles: RoleBar | null = null) {
+    private onSaved: () => void = () => {}, private roles: RoleBar | null = null,
+    /** Null until the recruiter agrees to the notice: nothing is counted before that. */
+    private activity: ActivityLog | null = null) {
     this.screen = new ScreenView({
       token,
       onUnpaired: (m) => this.onUnpaired(m),
@@ -116,9 +119,39 @@ export class CaptureView {
       values: () => this.form.getValues(),
       pdf: () => this.pdf,
       readingCv: () => !!this.pdf && this.readingPdf === this.pdf,
+      profileKey: () => this.tags().profileKey,
       setRemarks: (text) => { this.form.setValue("remarks", text); this.onFieldInput("remarks"); },
       saveDraft: () => this.flushDraft(),
     }, roles);
+    // Opened before a role was chosen (or before the stored one loaded): it now counts for that role.
+    roles?.subscribe(() => { if (this.viewed && !this.viewed.jobRoleId && roles.chosen) this.recordView(); });
+  }
+
+  // ---- team reports (activity.ts) ---------------------------------------------------------
+
+  /** Names this form's profile in the team reports. */
+  private profileKey = newProfileKey();
+  /** The profile page read into this form, and the role it was counted for. */
+  private viewed: { jobRoleId: string | null } | null = null;
+
+  private tags(): ActivityTags {
+    if (!this.activity) return {};
+    const jobRoleId = this.roles?.chosen?.id;
+    return { profileKey: this.profileKey, ...(jobRoleId ? { jobRoleId } : {}) };
+  }
+
+  private recordView(): void {
+    if (!this.activity) return;
+    const jobRoleId = this.roles?.chosen?.id ?? null;
+    if (this.viewed && this.viewed.jobRoleId === jobRoleId) return;
+    this.viewed = { jobRoleId };
+    void this.activity.record({ profileKey: this.profileKey, jobRoleId, openedAt: new Date().toISOString() });
+  }
+
+  /** The recruiter has just agreed: the profile already on screen counts too. */
+  startActivity(log: ActivityLog): void {
+    this.activity = log;
+    if (this.wasRead()) this.recordView();
   }
 
   async start(): Promise<void> {
@@ -323,6 +356,8 @@ export class CaptureView {
     const detected = detectPlatform(url);
     this.platform = draft?.platform && draft.platform !== "other" ? draft.platform : detected;
     this.sources = draft?.sources ?? {};
+    this.profileKey = draft?.profileKey ?? newProfileKey();
+    this.viewed = null;
     this.form.setValues(draft?.values ?? emptyValues());
     this.form.setErrors({});
     this.form.setSources(this.sources);
@@ -517,7 +552,7 @@ export class CaptureView {
     if (!this.isDirty() && !verdicts.verdicts) { void deleteDraft(key); return; }
     void saveDraft(key, {
       profileUrl: this.profileUrl, platform: this.platform, values: this.form.getValues(),
-      sources: this.sources, hadCv: !!this.pdf, updatedAt: Date.now(), ...verdicts,
+      sources: this.sources, hadCv: !!this.pdf, updatedAt: Date.now(), profileKey: this.profileKey, ...verdicts,
     });
   }
 
@@ -560,7 +595,7 @@ export class CaptureView {
     slot.replaceChildren(h("span", { class: "muted" }, "Checking Uhire…"));
     this.dup = "checking";
     this.renderOverview();
-    const res = await api.candidateExists(this.token, email, ctrl.signal);
+    const res = await api.candidateExists(this.token, email, ctrl.signal, this.tags());
     if (ctrl.signal.aborted || this.disposed) return;
     if (!res.ok) {
       if (res.unpaired) return this.onUnpaired(res.message);
@@ -685,9 +720,13 @@ export class CaptureView {
 
     const who = candidateIdentity(read.values);
     if (!sameCandidate(this.formIdentity, who)) return this.showOtherCandidate(who);
+    const pageKey = this.viewed ? null : await pageProfileKey(read.values);
+    if (this.disposed || gen !== this.readGen) return;
+    if (pageKey) this.profileKey = pageKey;
     this.formIdentity ??= who;
     this.lastRead = { key: urlKey(forUrl), who };
     this.autoReadKey = urlKey(forUrl);
+    this.recordView();
 
     // Remarks are the recruiter's to write: what the page offers for them is added on save only.
     const { remarks: found, ...readValues } = read.values;
@@ -1101,6 +1140,7 @@ export class CaptureView {
       profileUrl: stableProfileUrl(this.profileUrl),
       captured,
       fieldSources,
+      ...this.tags(),
       ...(this.pdf ? { resumePdfBase64: this.pdf.base64, resumeFilename: this.pdf.name } : {}),
       ...(this.pdf && this.parsed ? { resumeParsedData: this.parsed } : {}),
     };

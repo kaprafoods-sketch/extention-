@@ -12,7 +12,7 @@ import {
 import type { CvRef } from "./api";
 import { checkField, computedCtc, isVisible, type Captured } from "./validate";
 
-export type ScreenBody = CvRef & { jobRoleId: string; profile: Captured; resumeFilename: string };
+export type ScreenBody = CvRef & { profileKey?: string; jobRoleId: string; profile: Captured; resumeFilename: string };
 
 export interface CallQuestion { question: string; idealAnswer: string }
 
@@ -132,11 +132,12 @@ export function screenBlocker(opts: { roleChosen: boolean; hasPdf: boolean; read
 }
 
 /** The request body. `cv` comes from sendCv: the id of the upload, or the file itself. */
-export function buildScreenBody(opts: { jobRoleId: string; values: FormValues; cv: CvRef; filename: string; now?: Date }): ScreenBody {
+export function buildScreenBody(opts: { jobRoleId: string; values: FormValues; cv: CvRef; filename: string; profileKey?: string; now?: Date }): ScreenBody {
   return {
     jobRoleId: opts.jobRoleId,
     profile: screenProfile(opts.values, opts.now),
     ...opts.cv,
+    ...(opts.profileKey ? { profileKey: opts.profileKey } : {}),
     resumeFilename: opts.filename.slice(0, SCREEN_FILENAME_MAX),
   };
 }
